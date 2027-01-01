@@ -7,6 +7,12 @@ All notable changes to **Rust Music** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-31
+
+### Fixed
+- **Localized release-notes extraction:** Anchored `<details>` and `<summary>` block matching to full lines so inline code mentions (such as `` `<details>` ``) never corrupt the Spanish or English changelog section.
+- **Inline code preservation:** HTML tags mentioned inside backticks are preserved when stripping raw markup from release notes.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added
@@ -51,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Google Account sign-in** via WebView cookie extraction and `SAPISIDHASH` authentication.
 - **About section & in-app updater** powered by GitHub Releases.
 
+[0.2.1]: https://github.com/como-cuando-que/rust-music/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/como-cuando-que/rust-music/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/como-cuando-que/rust-music/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/como-cuando-que/rust-music/releases/tag/v0.1.0

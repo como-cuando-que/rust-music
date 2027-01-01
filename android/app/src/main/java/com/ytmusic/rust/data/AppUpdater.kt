@@ -53,19 +53,13 @@ object AppUpdater {
     @Volatile
     private var cachedTagBlocks: Pair<String, List<ReleaseNoteBlock>>? = null
 
-    private const val LOCAL_CURRENT_NOTES_ES = """### Añadido
-- **Diálogo de novedades en la app:** nueva opción *«Novedades de esta versión»* en *Ajustes → Acerca de* con carga directa desde GitHub Releases y respaldo sin conexión.
-- **Acceso al changelog completo:** nueva opción *«Ver changelog completo en GitHub»* que abre `CHANGELOG.es.md` o `CHANGELOG.md` según el idioma del dispositivo.
+    private const val LOCAL_CURRENT_NOTES_ES = """### Corregido
+- **Extracción de notas en español:** anclados los bloques `<details>` y `<summary>` a líneas completas para evitar falsas coincidencias cuando las notas mencionan esas etiquetas en código en línea.
+- **Protección de código en línea:** las etiquetas HTML mencionadas dentro de comillas invertidas ya no se eliminan al limpiar el texto de las notas."""
 
-### Cambiado
-- **Renderizado nativo de notas de lanzamiento:** encabezados con color por sección, **negritas**, *cursivas* y `código` en línea reales, viñetas con sangría limpia y sin cortes a mitad de palabra ni etiquetas HTML crudas."""
-
-    private const val LOCAL_CURRENT_NOTES_EN = """### Added
-- **In-app release notes dialog:** added *«Novedades de esta versión»* under *Settings → About*, loading notes directly from GitHub Releases with offline fallback.
-- **Full changelog link:** added *«Ver changelog completo en GitHub»*, opening `CHANGELOG.md` or `CHANGELOG.es.md` based on device locale.
-
-### Changed
-- **Native rich-text release notes:** colored section pills, real **bold**, *italic*, and `code` inline styling, hanging-indent bullets, and clean truncation with no raw HTML or Markdown syntax."""
+    private const val LOCAL_CURRENT_NOTES_EN = """### Fixed
+- **Localized release-notes extraction:** anchored `<details>` and `<summary>` block matching to full lines so inline code mentions never corrupt the Spanish or English changelog section.
+- **Inline code preservation:** HTML tags mentioned inside backticks are preserved when stripping raw markup from release notes."""
 
     private fun extractLocalizedMarkdown(
         rawMarkdown: String,
@@ -74,8 +68,8 @@ object AppUpdater {
         val normalized = rawMarkdown.replace("\r\n", "\n").trim()
         if (normalized.isEmpty()) return ""
 
-        val detailsRegex = Regex("""<details[^>]*>([\s\S]*?)</details>""", RegexOption.IGNORE_CASE)
-        val summaryRegex = Regex("""<summary[^>]*>[\s\S]*?</summary>""", RegexOption.IGNORE_CASE)
+        val detailsRegex = Regex("""(?im)^[ \t]*<details\b[^>]*>[ \t]*\n([\s\S]*?)^[ \t]*</details>[ \t]*$""")
+        val summaryRegex = Regex("""(?is)^\s*<summary\b[^>]*>[\s\S]*?</summary>\s*""")
 
         val selectedSection = if (preferSpanish) {
             val esBlock = detailsRegex.findAll(normalized)
@@ -117,9 +111,14 @@ object AppUpdater {
             filteredLines.add(line)
         }
 
+        val inlineCodeOrHtmlRegex = Regex(
+            """(`[^`]+`)|</?(?:strong|em|b|i|p|div|span)[^>]*>""",
+            RegexOption.IGNORE_CASE
+        )
+
         return filteredLines.joinToString("\n")
             .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("""</?(?:strong|em|b|i|p|div|span)[^>]*>""", RegexOption.IGNORE_CASE), "")
+            .replace(inlineCodeOrHtmlRegex) { match -> match.groups[1]?.value ?: "" }
             .replace(Regex("""\[([^\]]+)]\([^)]+\)"""), "$1")
             .replace(Regex("""^-{3,}\s*$""", RegexOption.MULTILINE), "")
             .trim()

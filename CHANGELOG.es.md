@@ -7,6 +7,12 @@ Todos los cambios notables de **Rust Music** se documentan en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/),
 y este proyecto sigue [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [0.2.1] - 2026-12-31
+
+### Corregido
+- **Extracción de notas en español:** anclados los bloques `<details>` y `<summary>` a líneas completas para evitar falsas coincidencias cuando las notas mencionan esas etiquetas en código en línea (como `` `<details>` ``).
+- **Protección de código en línea:** las etiquetas HTML mencionadas dentro de comillas invertidas ya no se eliminan al limpiar el texto de las notas.
+
 ## [0.2.0] - 2026-12-31
 
 ### Añadido
@@ -51,6 +57,7 @@ y este proyecto sigue [Versionado Semántico (SemVer)](https://semver.org/lang/e
 - **Inicio de sesión con Google** mediante WebView y firma `SAPISIDHASH`.
 - **Apartado «Acerca de» y actualizador integrado** desde GitHub Releases.
 
+[0.2.1]: https://github.com/como-cuando-que/rust-music/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/como-cuando-que/rust-music/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/como-cuando-que/rust-music/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/como-cuando-que/rust-music/releases/tag/v0.1.0
