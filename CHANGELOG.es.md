@@ -14,7 +14,7 @@ y este proyecto sigue [Versionado Semántico (SemVer)](https://semver.org/lang/e
 - **Acceso al changelog completo:** nueva opción **«Ver changelog completo en GitHub»** en *Ajustes → Acerca de* que abre `CHANGELOG.es.md` o `CHANGELOG.md` según el idioma del dispositivo.
 
 ### Cambiado
-- **Lectura limpia y localizada de notas de lanzamiento:** tanto la tarjeta del actualizador en *Acerca de* como el diálogo automático de actualización ahora extraen el idioma correcto (español o inglés) y limpian etiquetas `<details>`, sintaxis Markdown y el pie de tabla de descarga.
+- **Renderizado nativo enriquecido de notas de lanzamiento:** la tarjeta del actualizador en *Acerca de*, el aviso automático al abrir la app y el diálogo de novedades ahora muestran las notas bilingües de GitHub con etiquetas de sección en color, **negritas**, *cursivas* y `código` en línea reales, viñetas con sangría limpia y sin cortes a mitad de palabra, etiquetas `<details>`, avisos HTML ni sintaxis Markdown cruda.
 
 ## [0.1.1] - 2026-12-31
 

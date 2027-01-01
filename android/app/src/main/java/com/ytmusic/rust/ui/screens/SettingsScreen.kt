@@ -128,12 +128,14 @@ import com.ytmusic.rust.data.LyricsFontSize
 import com.ytmusic.rust.data.MiniPlayerButton
 import com.ytmusic.rust.data.PlayerSettings
 import com.ytmusic.rust.data.QueueSwipeAction
+import com.ytmusic.rust.data.ReleaseNoteBlock
 import com.ytmusic.rust.data.UpdateCheckInterval
 import com.ytmusic.rust.data.UpdateCheckResult
 import com.ytmusic.rust.data.VisualStyle
 import com.ytmusic.rust.data.formatCacheSizeMb
 import com.ytmusic.rust.playback.AudioCacheManager
 import com.ytmusic.rust.ui.components.BlurredAlbumBackdrop
+import com.ytmusic.rust.ui.components.FormattedReleaseNotes
 import com.ytmusic.rust.ui.components.LiquidGlassSlider
 import com.ytmusic.rust.ui.components.adaptiveDialogModifier
 import com.ytmusic.rust.ui.components.adaptiveMenuContainerColor
@@ -186,7 +188,7 @@ fun SettingsScreen(
     var downloadedApkFile by remember { mutableStateOf<File?>(null) }
     var showVersionChangelog by remember { mutableStateOf(false) }
     var loadingVersionChangelog by remember { mutableStateOf(false) }
-    var versionChangelogText by remember { mutableStateOf("") }
+    var versionChangelogBlocks by remember { mutableStateOf<List<ReleaseNoteBlock>>(emptyList()) }
     var versionChangelogIsRemote by remember { mutableStateOf(true) }
 
     fun openExternalUrl(url: String) {
@@ -1620,15 +1622,13 @@ fun SettingsScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         if (info.releaseNotes.isNotBlank()) {
-                            val formattedNotes = remember(info.releaseNotes) {
-                                AppUpdater.formatLocalizedReleaseNotes(info.releaseNotes).take(600)
+                            val parsedBlocks = remember(info.releaseNotes) {
+                                AppUpdater.parseLocalizedReleaseNotes(info.releaseNotes)
                             }
-                            if (formattedNotes.isNotBlank()) {
-                                Text(
-                                    text = formattedNotes,
-                                    color = YtTextSecondary,
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 16.sp
+                            if (parsedBlocks.isNotEmpty()) {
+                                FormattedReleaseNotes(
+                                    blocks = parsedBlocks,
+                                    maxBullets = 6
                                 )
                             }
                         }
@@ -1836,11 +1836,11 @@ fun SettingsScreen(
                     showExternalIcon = false,
                     onClick = {
                         showVersionChangelog = true
-                        if (versionChangelogText.isBlank()) {
+                        if (versionChangelogBlocks.isEmpty()) {
                             loadingVersionChangelog = true
                             scope.launch {
-                                val (notes, isRemote) = AppUpdater.fetchReleaseNotesForTag(currentTag)
-                                versionChangelogText = notes
+                                val (blocks, isRemote) = AppUpdater.fetchReleaseNotesForTag(currentTag)
+                                versionChangelogBlocks = blocks
                                 versionChangelogIsRemote = isRemote
                                 loadingVersionChangelog = false
                             }
@@ -2001,14 +2001,16 @@ fun SettingsScreen(
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = versionChangelogText.ifBlank {
-                                    "No hay notas disponibles para esta versión."
-                                },
-                                color = YtTextPrimary,
-                                fontSize = 12.5.sp,
-                                lineHeight = 18.sp
-                            )
+                            if (versionChangelogBlocks.isNotEmpty()) {
+                                FormattedReleaseNotes(blocks = versionChangelogBlocks)
+                            } else {
+                                Text(
+                                    text = "No hay notas disponibles para esta versión.",
+                                    color = YtTextSecondary,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.sp
+                                )
+                            }
                             if (!versionChangelogIsRemote) {
                                 Text(
                                     text = "Mostrando notas integradas sin conexión.",

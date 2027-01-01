@@ -61,12 +61,18 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.ytmusic.rust.data.ReleaseNoteBlock
 import com.ytmusic.rust.data.VisualStyle
 import com.ytmusic.rust.ui.theme.LocalCoverPalette
 import com.ytmusic.rust.ui.theme.LocalPlayerSettings
@@ -988,6 +994,176 @@ fun AdaptiveActionButton(
                     Text(text, color = YtTextPrimary)
                 }
             }
+        }
+    }
+}
+
+private val InlineMarkdownRegex = Regex("""\*\*(.+?)\*\*|`([^`]+)`|\*([^*\s][^*]*?)\*""")
+
+private fun parseInlineMarkdown(
+    text: String,
+    primaryTextColor: Color,
+    codeBg: Color
+): AnnotatedString = buildAnnotatedString {
+    var cursor = 0
+    for (match in InlineMarkdownRegex.findAll(text)) {
+        if (match.range.first > cursor) {
+            append(text.substring(cursor, match.range.first))
+        }
+        val boldGroup = match.groups[1]?.value
+        val codeGroup = match.groups[2]?.value
+        val italicGroup = match.groups[3]?.value
+        when {
+            boldGroup != null -> {
+                pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = primaryTextColor))
+                append(boldGroup)
+                pop()
+            }
+            codeGroup != null -> {
+                pushStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        color = primaryTextColor,
+                        background = codeBg,
+                        fontSize = 11.5.sp
+                    )
+                )
+                append(" $codeGroup ")
+                pop()
+            }
+            italicGroup != null -> {
+                pushStyle(
+                    SpanStyle(
+                        fontStyle = FontStyle.Italic,
+                        color = primaryTextColor.copy(alpha = 0.9f)
+                    )
+                )
+                append(italicGroup)
+                pop()
+            }
+        }
+        cursor = match.range.last + 1
+    }
+    if (cursor < text.length) {
+        append(text.substring(cursor))
+    }
+}
+
+@Composable
+fun FormattedReleaseNotes(
+    blocks: List<ReleaseNoteBlock>,
+    maxBullets: Int = Int.MAX_VALUE,
+    modifier: Modifier = Modifier
+) {
+    if (blocks.isEmpty()) return
+
+    val totalBullets = remember(blocks) { blocks.count { it is ReleaseNoteBlock.BulletItem } }
+    val codeBg = Color.White.copy(alpha = 0.12f)
+    val primaryColor = YtTextPrimary
+    val secondaryColor = YtTextSecondary
+
+    val visibleBlocks = remember(blocks, maxBullets) {
+        val result = mutableListOf<ReleaseNoteBlock>()
+        var bulletCount = 0
+        for (block in blocks) {
+            when (block) {
+                is ReleaseNoteBlock.BulletItem -> {
+                    if (bulletCount >= maxBullets) break
+                    result.add(block)
+                    bulletCount++
+                }
+                is ReleaseNoteBlock.SectionHeading -> {
+                    if (bulletCount >= maxBullets) break
+                    result.add(block)
+                }
+                is ReleaseNoteBlock.Paragraph -> {
+                    if (bulletCount >= maxBullets && result.any { it is ReleaseNoteBlock.BulletItem }) break
+                    result.add(block)
+                }
+            }
+        }
+        while (result.lastOrNull() is ReleaseNoteBlock.SectionHeading) {
+            result.removeAt(result.lastIndex)
+        }
+        result
+    }
+    val shownBullets = remember(visibleBlocks) { visibleBlocks.count { it is ReleaseNoteBlock.BulletItem } }
+    val hiddenBullets = (totalBullets - shownBullets).coerceAtLeast(0)
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        visibleBlocks.forEachIndexed { idx, block ->
+            when (block) {
+                is ReleaseNoteBlock.SectionHeading -> {
+                    val lower = block.title.lowercase()
+                    val accent = when {
+                        lower.contains("añadido") || lower.contains("added") || lower.contains("nuevo") -> Color(0xFF69F0AE)
+                        lower.contains("corregido") || lower.contains("fixed") || lower.contains("fix") -> Color(0xFF81D4FA)
+                        lower.contains("cambiado") || lower.contains("changed") || lower.contains("mejorado") -> Color(0xFFFFD54F)
+                        else -> YtRed
+                    }
+                    Box(
+                        modifier = Modifier
+                            .padding(top = if (idx > 0) 4.dp else 0.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.16f))
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = block.title,
+                            color = accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                is ReleaseNoteBlock.BulletItem -> {
+                    val styled = remember(block.text, primaryColor, codeBg) {
+                        parseInlineMarkdown(block.text, primaryColor, codeBg)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = "•",
+                            color = YtRed,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.width(14.dp)
+                        )
+                        Text(
+                            text = styled,
+                            color = secondaryColor,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                is ReleaseNoteBlock.Paragraph -> {
+                    val styled = remember(block.text, primaryColor, codeBg) {
+                        parseInlineMarkdown(block.text, primaryColor, codeBg)
+                    }
+                    Text(
+                        text = styled,
+                        color = secondaryColor,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                }
+            }
+        }
+        if (hiddenBullets > 0) {
+            Text(
+                text = if (hiddenBullets == 1) "+1 cambio más…" else "+$hiddenBullets cambios más…",
+                color = secondaryColor.copy(alpha = 0.75f),
+                fontSize = 11.5.sp,
+                fontStyle = FontStyle.Italic,
+                modifier = Modifier.padding(top = 2.dp)
+            )
         }
     }
 }

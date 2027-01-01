@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Full repository changelog link:** Added **«Ver changelog completo en GitHub»** under *Settings → About*, opening `CHANGELOG.es.md` or `CHANGELOG.md` according to the device locale.
 
 ### Changed
-- **Localized release notes parser:** Both the *About* updater card and the startup auto-update dialog now parse bilingual GitHub Release bodies, displaying clean plain-text notes in Spanish or English without raw `<details>` HTML tags, Markdown markers, or download footer tables.
+- **Native rich-text release notes:** Both the *About* updater card, the startup auto-update dialog, and the in-app changelog dialog now parse bilingual GitHub Release bodies into structured sections with colored badges, real **bold**, *italic*, and `inline code` styling, hanging-indent bullets, and clean truncation with no raw `<details>`, HTML alerts, Markdown markers, or mid-word cuts.
 
 ## [0.1.1] - 2026-12-31
 

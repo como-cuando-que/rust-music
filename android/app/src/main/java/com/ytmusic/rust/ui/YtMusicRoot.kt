@@ -26,12 +26,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -82,6 +85,7 @@ import com.ytmusic.rust.data.UpdateCheckResult
 import com.ytmusic.rust.data.VisualStyle
 import com.ytmusic.rust.playback.PlaybackController
 import com.ytmusic.rust.ui.components.AddToPlaylistDialog
+import com.ytmusic.rust.ui.components.FormattedReleaseNotes
 import com.ytmusic.rust.ui.components.adaptiveDialogContainerColor
 import com.ytmusic.rust.ui.components.adaptiveDialogShape
 import com.ytmusic.rust.ui.components.liquidGlass
@@ -715,17 +719,25 @@ fun YtMusicRoot(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (info.releaseNotes.isNotBlank()) {
-                            val formattedNotes = remember(info.releaseNotes) {
-                                AppUpdater.formatLocalizedReleaseNotes(info.releaseNotes).take(600)
+                            val parsedBlocks = remember(info.releaseNotes) {
+                                AppUpdater.parseLocalizedReleaseNotes(info.releaseNotes)
                             }
-                            Text(
-                                text = formattedNotes.ifBlank {
-                                    "Hay una actualización disponible para Rust Music en GitHub Releases."
-                                },
-                                color = YtTextSecondary,
-                                fontSize = 12.5.sp,
-                                lineHeight = 17.sp
-                            )
+                            if (parsedBlocks.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 240.dp)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
+                                    FormattedReleaseNotes(blocks = parsedBlocks)
+                                }
+                            } else {
+                                Text(
+                                    text = "Hay una actualización disponible para Rust Music en GitHub Releases.",
+                                    color = YtTextSecondary,
+                                    fontSize = 13.sp
+                                )
+                            }
                         } else {
                             Text(
                                 text = "Hay una actualización disponible para Rust Music en GitHub Releases.",

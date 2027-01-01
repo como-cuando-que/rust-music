@@ -34,6 +34,12 @@ sealed class UpdateCheckResult {
     data class Error(val message: String) : UpdateCheckResult()
 }
 
+sealed class ReleaseNoteBlock {
+    data class SectionHeading(val title: String) : ReleaseNoteBlock()
+    data class BulletItem(val text: String) : ReleaseNoteBlock()
+    data class Paragraph(val text: String) : ReleaseNoteBlock()
+}
+
 object AppUpdater {
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -45,26 +51,25 @@ object AppUpdater {
     }
 
     @Volatile
-    private var cachedTagNotes: Pair<String, String>? = null
+    private var cachedTagBlocks: Pair<String, List<ReleaseNoteBlock>>? = null
 
-    private const val LOCAL_CURRENT_NOTES_ES = """Añadido
-• Diálogo de novedades de la versión actual dentro de la app (Ajustes → Acerca de).
-• Enlace directo al changelog completo en GitHub (CHANGELOG.es.md / CHANGELOG.md según el idioma del dispositivo).
-• Lectura localizada y limpia de las notas de lanzamiento en el actualizador de Acerca de y en el aviso automático al abrir la app."""
+    private const val LOCAL_CURRENT_NOTES_ES = """### Añadido
+- **Diálogo de novedades en la app:** nueva opción *«Novedades de esta versión»* en *Ajustes → Acerca de* con carga directa desde GitHub Releases y respaldo sin conexión.
+- **Acceso al changelog completo:** nueva opción *«Ver changelog completo en GitHub»* que abre `CHANGELOG.es.md` o `CHANGELOG.md` según el idioma del dispositivo.
 
-    private const val LOCAL_CURRENT_NOTES_EN = """Added
-• In-app release notes dialog for the current version (Settings → About).
-• Direct link to the full changelog on GitHub (CHANGELOG.md / CHANGELOG.es.md based on device locale).
-• Clean localized release-notes formatting in both the About updater card and the startup auto-update dialog."""
+### Cambiado
+- **Renderizado nativo de notas de lanzamiento:** encabezados con color por sección, **negritas**, *cursivas* y `código` en línea reales, viñetas con sangría limpia y sin cortes a mitad de palabra ni etiquetas HTML crudas."""
 
-    /**
-     * Extracts the localized portion (Spanish <details> block or English main notes)
-     * from a bilingual GitHub Release Markdown body and cleans Markdown/HTML tokens
-     * for crisp plain-text rendering inside Compose dialogs and cards.
-     */
-    fun formatLocalizedReleaseNotes(
+    private const val LOCAL_CURRENT_NOTES_EN = """### Added
+- **In-app release notes dialog:** added *«Novedades de esta versión»* under *Settings → About*, loading notes directly from GitHub Releases with offline fallback.
+- **Full changelog link:** added *«Ver changelog completo en GitHub»*, opening `CHANGELOG.md` or `CHANGELOG.es.md` based on device locale.
+
+### Changed
+- **Native rich-text release notes:** colored section pills, real **bold**, *italic*, and `code` inline styling, hanging-indent bullets, and clean truncation with no raw HTML or Markdown syntax."""
+
+    private fun extractLocalizedMarkdown(
         rawMarkdown: String,
-        preferSpanish: Boolean = Locale.getDefault().language.startsWith("es", ignoreCase = true)
+        preferSpanish: Boolean
     ): String {
         val normalized = rawMarkdown.replace("\r\n", "\n").trim()
         if (normalized.isEmpty()) return ""
@@ -89,6 +94,92 @@ object AppUpdater {
             stripReleaseFooter(normalized.replace(detailsRegex, ""))
         }
 
+        // Remove leading GitHub alert callout blocks (e.g. > [!TIP] / > [!NOTE])
+        val alertHeaderRegex = Regex("""^>\s*\[!(?:TIP|NOTE|IMPORTANT|WARNING|CAUTION)\]\s*$""", RegexOption.IGNORE_CASE)
+        val filteredLines = mutableListOf<String>()
+        var skippingAlert = false
+        for (line in selectedSection.lines()) {
+            val trimmed = line.trim()
+            if (alertHeaderRegex.matches(trimmed)) {
+                skippingAlert = true
+                continue
+            }
+            if (skippingAlert) {
+                if (trimmed.startsWith(">")) {
+                    continue
+                } else if (trimmed.isEmpty()) {
+                    skippingAlert = false
+                    continue
+                } else {
+                    skippingAlert = false
+                }
+            }
+            filteredLines.add(line)
+        }
+
+        return filteredLines.joinToString("\n")
+            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</?(?:strong|em|b|i|p|div|span)[^>]*>""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\[([^\]]+)]\([^)]+\)"""), "$1")
+            .replace(Regex("""^-{3,}\s*$""", RegexOption.MULTILINE), "")
+            .trim()
+    }
+
+    /**
+     * Parses a bilingual GitHub Release Markdown body into structured blocks
+     * (section headings, bullet items, and paragraphs) preserving inline Markdown
+     * for rich native Compose rendering.
+     */
+    fun parseLocalizedReleaseNotes(
+        rawMarkdown: String,
+        preferSpanish: Boolean = Locale.getDefault().language.startsWith("es", ignoreCase = true)
+    ): List<ReleaseNoteBlock> {
+        val md = extractLocalizedMarkdown(rawMarkdown, preferSpanish)
+        if (md.isBlank()) return emptyList()
+
+        val headingRegex = Regex("""^#{1,6}\s+(.+)$""")
+        val bulletRegex = Regex("""^\s*[-*•]\s+(.+)$""")
+        val wrapperHeadingRegex = Regex("""^(?:✨\s*)?(?:what'?s\s+new|novedades)\s*$""", RegexOption.IGNORE_CASE)
+
+        val blocks = mutableListOf<ReleaseNoteBlock>()
+        for (rawLine in md.lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            val headingMatch = headingRegex.find(line)
+            if (headingMatch != null) {
+                val title = headingMatch.groupValues[1].trim()
+                if (title.isNotEmpty() && !wrapperHeadingRegex.matches(title)) {
+                    blocks.add(ReleaseNoteBlock.SectionHeading(title))
+                }
+                continue
+            }
+            val bulletMatch = bulletRegex.find(rawLine)
+            if (bulletMatch != null) {
+                val content = bulletMatch.groupValues[1].trim()
+                if (content.isNotEmpty()) {
+                    blocks.add(ReleaseNoteBlock.BulletItem(content))
+                }
+                continue
+            }
+            val cleaned = line.removePrefix(">").trim()
+            if (cleaned.isNotEmpty()) {
+                blocks.add(ReleaseNoteBlock.Paragraph(cleaned))
+            }
+        }
+        return blocks
+    }
+
+    /**
+     * Extracts the localized portion (Spanish <details> block or English main notes)
+     * from a bilingual GitHub Release Markdown body and cleans Markdown/HTML tokens
+     * for crisp plain-text rendering.
+     */
+    fun formatLocalizedReleaseNotes(
+        rawMarkdown: String,
+        preferSpanish: Boolean = Locale.getDefault().language.startsWith("es", ignoreCase = true)
+    ): String {
+        val selectedSection = extractLocalizedMarkdown(rawMarkdown, preferSpanish)
+        if (selectedSection.isEmpty()) return ""
         return cleanMarkdownForDisplay(selectedSection)
     }
 
@@ -112,37 +203,32 @@ object AppUpdater {
 
     private fun cleanMarkdownForDisplay(text: String): String {
         var s = text
-            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("""</?(?:strong|em|b|i|p|div|span)[^>]*>""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""^>\s*\[!(?:TIP|NOTE|IMPORTANT|WARNING|CAUTION)\]\s*$""", RegexOption.MULTILINE), "")
             .replace(Regex("""^>\s?""", RegexOption.MULTILINE), "")
             .replace(Regex("""^#{1,6}\s+(.+)$""", RegexOption.MULTILINE), "$1")
-            .replace(Regex("""\[([^\]]+)]\([^)]+\)"""), "$1")
             .replace("**", "")
             .replace("__", "")
+            .replace(Regex("""\*([^*\s][^*]*?)\*"""), "$1")
             .replace("`", "")
             .replace(Regex("""^(\s*)[-*]\s+""", RegexOption.MULTILINE), "$1• ")
-            .replace(Regex("""^-{3,}\s*$""", RegexOption.MULTILINE), "")
             .replace(Regex("""\n{3,}"""), "\n\n")
             .trim()
-        // Drop any accidental duplicate horizontal whitespace on blank lines
         s = s.lines().joinToString("\n") { it.trimEnd() }.replace(Regex("""\n{3,}"""), "\n\n").trim()
         return s
     }
 
     /**
-     * Fetches and formats the release notes for [tagName] from GitHub Releases.
-     * Returns Pair(formattedNotes, fromRemote). Falls back to bundled current-version notes if offline.
+     * Fetches and parses the release notes for [tagName] from GitHub Releases.
+     * Returns Pair(blocks, fromRemote). Falls back to bundled current-version notes if offline.
      */
     suspend fun fetchReleaseNotesForTag(
         tagName: String = "v${BuildConfig.VERSION_NAME}",
         repo: String = BuildConfig.GITHUB_REPO
-    ): Pair<String, Boolean> = withContext(Dispatchers.IO) {
+    ): Pair<List<ReleaseNoteBlock>, Boolean> = withContext(Dispatchers.IO) {
         val preferSpanish = Locale.getDefault().language.startsWith("es", ignoreCase = true)
-        cachedTagNotes?.takeIf { it.first == tagName }?.let {
+        cachedTagBlocks?.takeIf { it.first == tagName }?.let {
             return@withContext it.second to true
         }
-        val remoteNotes = runCatching {
+        val remoteBlocks = runCatching {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/$repo/releases/tags/$tagName")
                 .header("Accept", "application/vnd.github+json")
@@ -152,17 +238,17 @@ object AppUpdater {
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string().orEmpty()
                 val rawNotes = JSONObject(body).optString("body").trim()
-                val formatted = formatLocalizedReleaseNotes(rawNotes, preferSpanish)
-                formatted.ifBlank { null }
+                val parsed = parseLocalizedReleaseNotes(rawNotes, preferSpanish)
+                parsed.ifEmpty { null }
             }
         }.getOrNull()
 
-        if (!remoteNotes.isNullOrBlank()) {
-            cachedTagNotes = tagName to remoteNotes
-            remoteNotes to true
+        if (!remoteBlocks.isNullOrEmpty()) {
+            cachedTagBlocks = tagName to remoteBlocks
+            remoteBlocks to true
         } else {
-            val fallback = if (preferSpanish) LOCAL_CURRENT_NOTES_ES else LOCAL_CURRENT_NOTES_EN
-            fallback to false
+            val fallbackMd = if (preferSpanish) LOCAL_CURRENT_NOTES_ES else LOCAL_CURRENT_NOTES_EN
+            parseLocalizedReleaseNotes(fallbackMd, preferSpanish) to false
         }
     }
 
