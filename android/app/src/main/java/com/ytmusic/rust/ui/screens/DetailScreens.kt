@@ -266,6 +266,7 @@ fun PlaylistDetailScreen(
     browseId: String?,
     localPlaylistId: Long?,
     currentVideoId: String?,
+    signedIn: Boolean = false,
     onBack: () -> Unit,
     onPlayTracks: (List<Track>, Int, Boolean) -> Unit,
     onPlayNext: (Track) -> Unit,
@@ -329,16 +330,34 @@ fun PlaylistDetailScreen(
                             onToggleLike = { onToggleLike(track) },
                             onAddToPlaylist = if (!p.isLocal) ({ onAddToPlaylist(track) }) else null,
                             onOpenArtist = onOpenArtist,
-                            onRemove = if (p.isLocal && localPlaylistId != null) {
-                                {
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            engine.removeTrackFromPlaylist(localPlaylistId, track.videoId)
+                            onRemove = when {
+                                p.isLocal && localPlaylistId != null -> {
+                                    {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                engine.removeTrackFromPlaylist(localPlaylistId, track.videoId)
+                                            }
+                                            load()
                                         }
-                                        load()
                                     }
                                 }
-                            } else null
+                                !p.isLocal && signedIn &&
+                                    p.browseId != "VLLM" &&
+                                    !p.playlistId.isNullOrBlank() &&
+                                    !p.playlistId!!.startsWith("RD") &&
+                                    !p.playlistId!!.startsWith("OLAK") -> {
+                                    {
+                                        val remotePid = p.playlistId!!
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                runCatching { engine.removeTrackFromRemotePlaylist(remotePid, track.videoId) }
+                                            }
+                                            load()
+                                        }
+                                    }
+                                }
+                                else -> null
+                            }
                         )
                     }
                 }

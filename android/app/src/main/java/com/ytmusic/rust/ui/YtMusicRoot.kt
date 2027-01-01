@@ -37,12 +37,18 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,9 +75,15 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.ytmusic.rust.data.AppScreenCache
 import com.ytmusic.rust.data.AppSettingsStore
+import com.ytmusic.rust.data.AppUpdater
+import com.ytmusic.rust.data.ReleaseUpdateInfo
+import com.ytmusic.rust.data.UpdateCheckInterval
+import com.ytmusic.rust.data.UpdateCheckResult
 import com.ytmusic.rust.data.VisualStyle
 import com.ytmusic.rust.playback.PlaybackController
 import com.ytmusic.rust.ui.components.AddToPlaylistDialog
+import com.ytmusic.rust.ui.components.adaptiveDialogContainerColor
+import com.ytmusic.rust.ui.components.adaptiveDialogShape
 import com.ytmusic.rust.ui.components.liquidGlass
 import com.ytmusic.rust.ui.components.liquidGlassSource
 import com.ytmusic.rust.ui.theme.CoverColorPalette
@@ -96,8 +108,12 @@ import com.ytmusic.rust.ui.theme.YtNavBar
 import com.ytmusic.rust.ui.theme.YtTextPrimary
 import com.ytmusic.rust.ui.theme.YtTextSecondary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import kotlin.math.roundToInt
 import uniffi.ytmusic_core.AccountInfo
 import uniffi.ytmusic_core.BrowseCard
 import uniffi.ytmusic_core.LocalPlaylist
@@ -130,6 +146,7 @@ fun YtMusicRoot(
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     val playbackState by controller.state.collectAsState()
+    val historyVersion by controller.historyVersion.collectAsState()
     val settings by AppSettingsStore.state.collectAsState()
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -169,12 +186,40 @@ fun YtMusicRoot(
     var libraryRetapTick by remember { mutableIntStateOf(0) }
     var searchRetapTick by remember { mutableIntStateOf(0) }
     var settingsRetapTick by remember { mutableIntStateOf(0) }
+    var autoUpdateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
+    var autoDownloading by remember { mutableStateOf(false) }
+    var autoDownloadProgress by remember { mutableFloatStateOf(0f) }
+    var autoDownloadDetail by remember { mutableStateOf("") }
+    var autoDownloadedApk by remember { mutableStateOf<File?>(null) }
 
     LaunchedEffect(authVersion) {
         accountInfo = withContext(Dispatchers.IO) {
             runCatching { engine.getAccountInfo() }.getOrDefault(
                 AccountInfo(signedIn = false, name = null, handle = null, avatarUrl = null)
             )
+        }
+        if (accountInfo.signedIn) {
+            withContext(Dispatchers.IO) {
+                runCatching { engine.syncRemoteLikes() }
+            }
+            playbackState.currentTrack?.videoId?.let(controller::refreshLikeState)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val s = AppSettingsStore.current
+        if (s.updateCheckInterval != UpdateCheckInterval.MANUAL) {
+            val now = System.currentTimeMillis()
+            if (now - s.lastUpdateCheckMs >= s.updateCheckInterval.intervalMs) {
+                delay(2_500L)
+                val res = AppUpdater.checkForUpdates()
+                if (res is UpdateCheckResult.UpToDate || res is UpdateCheckResult.UpdateAvailable) {
+                    AppSettingsStore.update { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
+                }
+                if (res is UpdateCheckResult.UpdateAvailable && res.info.tagName != AppSettingsStore.current.dismissedUpdateTag) {
+                    autoUpdateInfo = res.info
+                }
+            }
         }
     }
 
@@ -203,6 +248,11 @@ fun YtMusicRoot(
                 runCatching { engine.toggleLike(track) }.getOrNull()
             }
             if (liked != null) {
+                if (liked) {
+                    AppScreenCache.sessionUnlikedIds.remove(track.videoId)
+                } else {
+                    AppScreenCache.sessionUnlikedIds.add(track.videoId)
+                }
                 toast(if (liked) "Añadido a Me gusta" else "Quitado de Me gusta")
                 if (playbackState.currentTrack?.videoId == track.videoId) {
                     controller.refreshLikeState(track.videoId)
@@ -358,11 +408,13 @@ fun YtMusicRoot(
                         authVersion = authVersion,
                         currentVideoId = playbackState.currentTrack?.videoId,
                         refreshTrigger = libraryRefreshTrigger,
+                        historyVersion = historyVersion,
                         retapTick = libraryRetapTick,
                         onOpenLogin = { navController.navigate(Routes.LOGIN) },
                         onPlayTracks = { tracks, idx, shuf -> controller.playTracks(tracks, idx, shuf) },
                         onPlayNext = { controller.playNext(it); toast("Reproducir siguiente") },
                         onAddToQueue = { controller.addToQueue(it); toast("Añadido a la cola") },
+                        onToggleLike = ::toggleLikeTrack,
                         onAddToPlaylist = ::openAddToPlaylist,
                         onOpenLocalPlaylist = { navController.navigate(Routes.localPlaylist(it)) },
                         onOpenRemotePlaylist = { navController.navigate(Routes.playlist(it)) },
@@ -377,6 +429,10 @@ fun YtMusicRoot(
                         currentArtworkUrl = playbackState.currentTrack?.thumbnailUrl,
                         retapTick = settingsRetapTick,
                         onOpenAccount = { dismissActiveInputFocus(); showAccountDialog = true },
+                        onHistoryCleared = {
+                            AppScreenCache.libraryHistory = emptyList()
+                            libraryRefreshTrigger++
+                        },
                         onToast = ::toast
                     )
                 }
@@ -429,6 +485,7 @@ fun YtMusicRoot(
                         browseId = bid,
                         localPlaylistId = null,
                         currentVideoId = playbackState.currentTrack?.videoId,
+                        signedIn = accountInfo.signedIn,
                         onBack = { navController.popBackStack() },
                         onPlayTracks = { tracks, idx, shuf -> controller.playTracks(tracks, idx, shuf) },
                         onPlayNext = { controller.playNext(it); toast("Reproducir siguiente") },
@@ -633,6 +690,152 @@ fun YtMusicRoot(
                         }
                         libraryRefreshTrigger++
                         toast("Playlist '$name' creada")
+                    }
+                }
+            )
+        }
+
+        autoUpdateInfo?.let { info ->
+            val onAccentText = if (settings.visualStyle == VisualStyle.MATERIAL_YOU) {
+                LocalCoverPalette.current?.onPrimary ?: Color(0xFF101218)
+            } else {
+                Color.White
+            }
+            AlertDialog(
+                onDismissRequest = { if (!autoDownloading) autoUpdateInfo = null },
+                shape = adaptiveDialogShape(),
+                containerColor = adaptiveDialogContainerColor(),
+                title = {
+                    Text(
+                        text = "Nueva versión: ${info.tagName}",
+                        color = YtTextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (info.releaseNotes.isNotBlank()) {
+                            Text(
+                                text = info.releaseNotes.take(400),
+                                color = YtTextSecondary,
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp
+                            )
+                        } else {
+                            Text(
+                                text = "Hay una actualización disponible para Rust Music en GitHub Releases.",
+                                color = YtTextSecondary,
+                                fontSize = 13.sp
+                            )
+                        }
+                        if (autoDownloading) {
+                            if (autoDownloadProgress >= 0f) {
+                                LinearProgressIndicator(
+                                    progress = { autoDownloadProgress },
+                                    color = com.ytmusic.rust.ui.theme.YtRed,
+                                    trackColor = Color.White.copy(alpha = 0.16f),
+                                    modifier = Modifier.fillMaxWidth().clip(CircleShape)
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    color = com.ytmusic.rust.ui.theme.YtRed,
+                                    trackColor = Color.White.copy(alpha = 0.16f),
+                                    modifier = Modifier.fillMaxWidth().clip(CircleShape)
+                                )
+                            }
+                            if (autoDownloadDetail.isNotBlank()) {
+                                Text(autoDownloadDetail, color = YtTextSecondary, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = !autoDownloading,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = com.ytmusic.rust.ui.theme.YtRed,
+                            contentColor = onAccentText
+                        ),
+                        shape = CircleShape,
+                        onClick = {
+                            val cachedApk = autoDownloadedApk
+                            if (cachedApk != null && cachedApk.exists()) {
+                                if (!AppUpdater.canInstallPackages(context)) {
+                                    toast("Activa «Permitir desde esta fuente» y vuelve para instalar")
+                                    AppUpdater.openUnknownSourcesSettings(context)
+                                } else {
+                                    runCatching { AppUpdater.launchApkInstaller(context, cachedApk) }
+                                        .onFailure { toast("No se pudo abrir el instalador") }
+                                }
+                                return@Button
+                            }
+                            if (info.apkDownloadUrl.isNullOrBlank()) {
+                                autoUpdateInfo = null
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(info.htmlUrl))
+                                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                                return@Button
+                            }
+                            autoDownloading = true
+                            autoDownloadProgress = 0f
+                            autoDownloadDetail = "Iniciando descarga…"
+                            scope.launch {
+                                val dl = AppUpdater.downloadApk(context, info) { frac, got, total ->
+                                    autoDownloadProgress = frac
+                                    val gotMb = String.format(Locale.US, "%.1f", got / (1024f * 1024f))
+                                    autoDownloadDetail = if (total > 0L) {
+                                        val totalMb = String.format(Locale.US, "%.1f", total / (1024f * 1024f))
+                                        val pct = (frac * 100f).roundToInt().coerceIn(0, 100)
+                                        "Descargando: $gotMb MB / $totalMb MB ($pct%)"
+                                    } else {
+                                        "Descargando: $gotMb MB…"
+                                    }
+                                }
+                                autoDownloading = false
+                                dl.onSuccess { file ->
+                                    autoDownloadedApk = file
+                                    if (!AppUpdater.canInstallPackages(context)) {
+                                        toast("Activa «Permitir desde esta fuente» y vuelve para instalar")
+                                        AppUpdater.openUnknownSourcesSettings(context)
+                                    } else {
+                                        runCatching { AppUpdater.launchApkInstaller(context, file) }
+                                            .onFailure { toast("No se pudo abrir el instalador") }
+                                    }
+                                }.onFailure { err ->
+                                    toast(err.message ?: "Error al descargar la actualización")
+                                }
+                            }
+                        }
+                    ) {
+                        Text(
+                            if (autoDownloadedApk != null && autoDownloadedApk!!.exists()) "Instalar APK"
+                            else if (info.apkDownloadUrl != null) "Descargar"
+                            else "Abrir",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                },
+                dismissButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            enabled = !autoDownloading,
+                            onClick = {
+                                AppSettingsStore.update { it.copy(dismissedUpdateTag = info.tagName) }
+                                autoUpdateInfo = null
+                            }
+                        ) {
+                            Text("Omitir", color = YtTextSecondary, fontSize = 12.sp)
+                        }
+                        TextButton(
+                            enabled = !autoDownloading,
+                            onClick = { autoUpdateInfo = null }
+                        ) {
+                            Text("Luego", color = YtTextPrimary, fontSize = 12.sp)
+                        }
                     }
                 }
             )

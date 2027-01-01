@@ -325,6 +325,68 @@ impl InnerTubeClient {
         Ok(())
     }
 
+    pub async fn remove_video_from_remote_playlist(
+        &self,
+        playlist_id: &str,
+        video_id: &str,
+    ) -> Result<(), YtMusicError> {
+        if !self.is_signed_in() {
+            return Err(YtMusicError::Api("Inicia sesión con Google primero".into()));
+        }
+        let normalized = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+        let vd = self.visitor_data();
+        let body = json!({
+            "context": web_remix_context(&self.hl, &self.gl, vd.as_deref()),
+            "playlistId": normalized,
+            "actions": [{
+                "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID",
+                "removedVideoId": video_id,
+            }],
+        });
+        let _ = self.post_web_remix("browse/edit_playlist", body, None).await?;
+        Ok(())
+    }
+
+    pub async fn delete_remote_playlist(&self, playlist_id: &str) -> Result<(), YtMusicError> {
+        if !self.is_signed_in() {
+            return Err(YtMusicError::Api("Inicia sesión con Google primero".into()));
+        }
+        let normalized = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+        let vd = self.visitor_data();
+        let body = json!({
+            "context": web_remix_context(&self.hl, &self.gl, vd.as_deref()),
+            "playlistId": normalized,
+        });
+        let _ = self.post_web_remix("playlist/delete", body, None).await?;
+        Ok(())
+    }
+
+    pub async fn fetch_authenticated_tracking(
+        &self,
+        video_id: &str,
+    ) -> Result<(Option<String>, Option<String>), YtMusicError> {
+        if !self.is_signed_in() {
+            return Ok((None, None));
+        }
+        let vd = self.visitor_data();
+        let body = json!({
+            "context": web_remix_context(&self.hl, &self.gl, vd.as_deref()),
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+        });
+        let json = self.post_web_remix("player", body, None).await?;
+        let playback_url = json
+            .pointer("/playbackTracking/videostatsPlaybackUrl/baseUrl")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let watchtime_url = json
+            .pointer("/playbackTracking/videostatsWatchtimeUrl/baseUrl")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        Ok((playback_url, watchtime_url))
+    }
+
     pub async fn send_playback_stat(
         &self,
         base_url: &str,
@@ -334,20 +396,47 @@ impl InnerTubeClient {
         let Some(session) = self.get_auth() else {
             return Ok(());
         };
-        let mut full_url = base_url.replace("https://s.youtube.com", WEB_REMIX_ORIGIN);
-        let sep = if full_url.contains('?') { '&' } else { '?' };
-        full_url.push_str(&format!(
-            "{sep}ver=2&cpn={cpn}&c=WEB_REMIX&cver=1.20261213.16.00"
-        ));
-        if let Some(secs) = watchtime_secs {
-            full_url.push_str(&format!("&st=0&et={secs}&cmt={secs}&state=playing"));
-        } else {
-            full_url.push_str("&cmt=0");
+        let normalized = base_url.replace("https://s.youtube.com", WEB_REMIX_ORIGIN);
+        let mut parsed = url::Url::parse(&normalized)
+            .map_err(|e| YtMusicError::Network(format!("Invalid tracking URL: {e}")))?;
+        let existing_keys: std::collections::HashSet<String> = parsed
+            .query_pairs()
+            .map(|(k, _)| k.into_owned())
+            .collect();
+        {
+            let mut qp = parsed.query_pairs_mut();
+            if !existing_keys.contains("ver") {
+                qp.append_pair("ver", "2");
+            }
+            if !existing_keys.contains("cpn") {
+                qp.append_pair("cpn", cpn);
+            }
+            if !existing_keys.contains("c") {
+                qp.append_pair("c", "WEB_REMIX");
+            }
+            if !existing_keys.contains("cver") {
+                qp.append_pair("cver", "1.20261213.16.00");
+            }
+            if !existing_keys.contains("el") {
+                qp.append_pair("el", "detailpage");
+            }
+            if !existing_keys.contains("fmt") {
+                qp.append_pair("fmt", "140");
+            }
+            if let Some(secs) = watchtime_secs {
+                let s = secs.to_string();
+                qp.append_pair("st", "0");
+                qp.append_pair("et", &s);
+                qp.append_pair("cmt", &s);
+                qp.append_pair("state", "playing");
+            } else if !existing_keys.contains("cmt") {
+                qp.append_pair("cmt", "0");
+            }
         }
 
         let mut req = self
             .http
-            .get(&full_url)
+            .get(parsed)
             .header("Origin", WEB_REMIX_ORIGIN)
             .header("Referer", format!("{WEB_REMIX_ORIGIN}/"))
             .header("User-Agent", WEB_REMIX_UA);

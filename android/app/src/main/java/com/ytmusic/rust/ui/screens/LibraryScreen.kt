@@ -31,6 +31,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -39,6 +40,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -83,6 +87,7 @@ import uniffi.ytmusic_core.LocalPlaylist
 import uniffi.ytmusic_core.Track
 import uniffi.ytmusic_core.YtMusicEngine
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     engine: YtMusicEngine,
@@ -90,11 +95,13 @@ fun LibraryScreen(
     authVersion: Int,
     currentVideoId: String?,
     refreshTrigger: Int,
+    historyVersion: Long = 0L,
     retapTick: Int = 0,
     onOpenLogin: () -> Unit,
     onPlayTracks: (List<Track>, Int, Boolean) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
+    onToggleLike: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     onOpenLocalPlaylist: (Long) -> Unit,
     onOpenRemotePlaylist: (String) -> Unit,
@@ -107,15 +114,17 @@ fun LibraryScreen(
     var playlists by remember { mutableStateOf(AppScreenCache.libraryLocalPlaylists.orEmpty()) }
     var history by remember { mutableStateOf(AppScreenCache.libraryHistory.orEmpty()) }
     var isLoading by remember { mutableStateOf(false) }
+    var isRefreshing by remember { mutableStateOf(false) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var createOnGoogle by remember { mutableStateOf(accountInfo.signedIn) }
+    var playlistToDelete by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val pullState = rememberPullToRefreshState()
 
-    fun reload() {
+    fun reload(isPullRefresh: Boolean = false) {
         scope.launch {
-            isLoading = true
+            if (isPullRefresh) isRefreshing = true else isLoading = true
             withContext(Dispatchers.IO) {
-                val localLiked = runCatching { engine.getLikedTracks() }.getOrDefault(emptyList())
                 val localPls = runCatching { engine.getLocalPlaylists() }.getOrDefault(emptyList())
                 val localHist = runCatching { engine.getPlayHistory(100u) }.getOrDefault(emptyList())
 
@@ -126,11 +135,14 @@ fun LibraryScreen(
                     val remLiked = runCatching { engine.getRemoteLikedTracks() }.getOrDefault(emptyList())
                     val remPls = runCatching { engine.getRemotePlaylists() }.getOrDefault(emptyList())
                     val remHist = runCatching { engine.getRemoteHistory() }.getOrDefault(emptyList())
+                    val localLiked = runCatching { engine.getLikedTracks() }.getOrDefault(emptyList())
+                    val unliked = AppScreenCache.sessionUnlikedIds
 
-                    mergedLiked = (remLiked + localLiked).distinctBy { it.videoId }
+                    mergedLiked = (localLiked + remLiked.filterNot { it.videoId in unliked }).distinctBy { it.videoId }
                     mergedRemPls = remPls
-                    mergedHist = (remHist + localHist).distinctBy { it.videoId }
+                    mergedHist = (localHist + remHist).distinctBy { it.videoId }
                 } else {
+                    val localLiked = runCatching { engine.getLikedTracks() }.getOrDefault(emptyList())
                     mergedLiked = localLiked
                     mergedRemPls = emptyList()
                     mergedHist = localHist
@@ -148,7 +160,18 @@ fun LibraryScreen(
                 AppScreenCache.libraryLoadedRefreshVersion = refreshTrigger
             }
             isLoading = false
+            isRefreshing = false
         }
+    }
+
+    LaunchedEffect(historyVersion) {
+        if (historyVersion == 0L) return@LaunchedEffect
+        val localHist = withContext(Dispatchers.IO) {
+            runCatching { engine.getPlayHistory(100u) }.getOrDefault(emptyList())
+        }
+        val merged = (localHist + history).distinctBy { it.videoId }
+        history = merged
+        AppScreenCache.libraryHistory = merged
     }
 
     LaunchedEffect(authVersion, refreshTrigger) {
@@ -215,11 +238,13 @@ fun LibraryScreen(
                     Icon(Icons.Filled.Add, contentDescription = "Nueva playlist", tint = YtTextPrimary)
                 }
             }
-            if (selectedTab == 2 && !accountInfo.signedIn && history.isNotEmpty()) {
+            if (selectedTab == 2 && history.isNotEmpty()) {
                 TextButton(onClick = {
                     scope.launch {
-                        withContext(Dispatchers.IO) { engine.clearPlayHistory() }
-                        reload()
+                        withContext(Dispatchers.IO) { runCatching { engine.clearPlayHistory() } }
+                        history = emptyList()
+                        AppScreenCache.libraryHistory = emptyList()
+                        reload(isPullRefresh = true)
                     }
                 }) {
                     Text("Limpiar", color = YtRed)
@@ -303,7 +328,21 @@ fun LibraryScreen(
 
         if (isLoading && liked.isEmpty() && remotePlaylists.isEmpty() && playlists.isEmpty() && history.isEmpty()) {
             CenteredLoading()
-        } else {
+        } else PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = { reload(isPullRefresh = true) },
+            state = pullState,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullState,
+                    isRefreshing = isRefreshing,
+                    containerColor = YtSurfaceVariant,
+                    color = YtRed,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+            },
+            modifier = Modifier.weight(1f)
+        ) {
             when (selectedTab) {
                 0 -> {
                     if (liked.isEmpty()) {
@@ -340,12 +379,7 @@ fun LibraryScreen(
                                     onClick = { onPlayTracks(liked, idx, false) },
                                     onPlayNext = { onPlayNext(track) },
                                     onAddToQueue = { onAddToQueue(track) },
-                                    onToggleLike = {
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) { engine.toggleLike(track) }
-                                            reload()
-                                        }
-                                    },
+                                    onToggleLike = { onToggleLike(track) },
                                     onAddToPlaylist = { onAddToPlaylist(track) },
                                     onOpenArtist = onOpenArtist
                                 )
@@ -416,6 +450,18 @@ fun LibraryScreen(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                        }
+                                        val isUserRemotePlaylist = bid != "VLLM" &&
+                                            !bid.startsWith("VLRD") &&
+                                            !bid.startsWith("VLOLAK")
+                                        if (isUserRemotePlaylist) {
+                                            IconButton(onClick = { playlistToDelete = bid to rpl.title }) {
+                                                Icon(
+                                                    Icons.Filled.Delete,
+                                                    contentDescription = "Eliminar playlist",
+                                                    tint = YtTextSecondary
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -495,12 +541,7 @@ fun LibraryScreen(
                                     onClick = { onPlayTracks(history, idx, false) },
                                     onPlayNext = { onPlayNext(track) },
                                     onAddToQueue = { onAddToQueue(track) },
-                                    onToggleLike = {
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) { engine.toggleLike(track) }
-                                            reload()
-                                        }
-                                    },
+                                    onToggleLike = { onToggleLike(track) },
                                     onAddToPlaylist = { onAddToPlaylist(track) },
                                     onOpenArtist = onOpenArtist
                                 )
@@ -510,6 +551,40 @@ fun LibraryScreen(
                 }
             }
         }
+    }
+
+    playlistToDelete?.let { (pid, title) ->
+        AlertDialog(
+            onDismissRequest = { playlistToDelete = null },
+            shape = adaptiveDialogShape(),
+            containerColor = adaptiveDialogContainerColor(),
+            title = { Text("Eliminar playlist", color = YtTextPrimary) },
+            text = {
+                Text(
+                    "¿Quieres eliminar «$title» de tu cuenta de YouTube Music?",
+                    color = YtTextSecondary,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        playlistToDelete = null
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                runCatching { engine.deleteRemotePlaylist(pid) }
+                            }
+                            reload(isPullRefresh = true)
+                        }
+                    }
+                ) { Text("Eliminar", color = YtRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { playlistToDelete = null }) {
+                    Text("Cancelar", color = YtTextSecondary)
+                }
+            }
+        )
     }
 
     if (showCreateDialog) {

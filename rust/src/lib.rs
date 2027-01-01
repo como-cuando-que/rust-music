@@ -45,6 +45,7 @@ pub struct YtMusicEngine {
     client: InnerTubeClient,
     stream_cache: StreamCache,
     lyrics_cache: LyricsCache,
+    tracking_cache: RwLock<HashMap<String, (Option<String>, Option<String>)>>,
     cpn_map: RwLock<HashMap<String, String>>,
     storage: Storage,
     queue: QueueManager,
@@ -69,6 +70,7 @@ impl YtMusicEngine {
             client,
             stream_cache: StreamCache::new(),
             lyrics_cache: LyricsCache::new(),
+            tracking_cache: RwLock::new(HashMap::new()),
             cpn_map: RwLock::new(HashMap::new()),
             storage,
             queue: QueueManager::new(),
@@ -150,12 +152,24 @@ impl YtMusicEngine {
     }
 
     pub fn get_remote_liked_tracks(&self) -> Result<Vec<Track>, YtMusicError> {
-        self.rt.block_on(async {
+        let tracks = self.rt.block_on(async {
             let json = self.client.browse(Some("VLLM"), None).await?;
-            Ok(parse_playlist(&json, "VLLM")
-                .map(|p| p.tracks)
-                .unwrap_or_default())
-        })
+            Ok::<Vec<Track>, YtMusicError>(
+                parse_playlist(&json, "VLLM")
+                    .map(|p| p.tracks)
+                    .unwrap_or_default(),
+            )
+        })?;
+        let _ = self.storage.sync_remote_likes(&tracks);
+        Ok(tracks)
+    }
+
+    pub fn sync_remote_likes(&self) -> Result<u32, YtMusicError> {
+        if !self.client.is_signed_in() {
+            return Ok(0);
+        }
+        let tracks = self.get_remote_liked_tracks()?;
+        Ok(tracks.len() as u32)
     }
 
     pub fn get_remote_history(&self) -> Result<Vec<Track>, YtMusicError> {
@@ -179,16 +193,53 @@ impl YtMusicEngine {
             .block_on(self.client.add_video_to_remote_playlist(&playlist_id, &video_id))
     }
 
+    pub fn remove_track_from_remote_playlist(
+        &self,
+        playlist_id: String,
+        video_id: String,
+    ) -> Result<(), YtMusicError> {
+        self.rt
+            .block_on(self.client.remove_video_from_remote_playlist(&playlist_id, &video_id))
+    }
+
+    pub fn delete_remote_playlist(&self, playlist_id: String) -> Result<(), YtMusicError> {
+        self.rt
+            .block_on(self.client.delete_remote_playlist(&playlist_id))
+    }
+
     pub fn report_playback_start(&self, video_id: String) -> Result<(), YtMusicError> {
         if !self.client.is_signed_in() {
             return Ok(());
         }
-        let info = self.stream_cache.get(&video_id).or_else(|| {
-            self.rt
-                .block_on(resolve_audio_stream(&self.client, &self.stream_cache, &video_id))
-                .ok()
-        });
-        let Some(base_url) = info.and_then(|s| s.playback_url) else {
+        let cached_urls = self.tracking_cache.read().get(&video_id).cloned();
+        let (playback_url, watchtime_url) = match cached_urls {
+            Some(pair) => pair,
+            None => {
+                let auth_pair = self
+                    .rt
+                    .block_on(self.client.fetch_authenticated_tracking(&video_id))
+                    .unwrap_or((None, None));
+                let pair = if auth_pair.0.is_some() || auth_pair.1.is_some() {
+                    auth_pair
+                } else {
+                    let info = self.stream_cache.get(&video_id).or_else(|| {
+                        self.rt
+                            .block_on(resolve_audio_stream(&self.client, &self.stream_cache, &video_id))
+                            .ok()
+                    });
+                    match info {
+                        Some(s) => (s.playback_url, s.watchtime_url),
+                        None => (None, None),
+                    }
+                };
+                self.tracking_cache
+                    .write()
+                    .insert(video_id.clone(), pair.clone());
+                pair
+            }
+        };
+        let _ = watchtime_url;
+        let Some(base_url) = playback_url else {
             return Ok(());
         };
         let cpn = generate_cpn();
@@ -201,10 +252,13 @@ impl YtMusicEngine {
         if !self.client.is_signed_in() {
             return Ok(());
         }
-        let Some(info) = self.stream_cache.get(&video_id) else {
-            return Ok(());
-        };
-        let Some(base_url) = info.watchtime_url else {
+        let watchtime_url = self
+            .tracking_cache
+            .read()
+            .get(&video_id)
+            .and_then(|pair| pair.1.clone())
+            .or_else(|| self.stream_cache.get(&video_id).and_then(|s| s.watchtime_url));
+        let Some(base_url) = watchtime_url else {
             return Ok(());
         };
         let cpn = self

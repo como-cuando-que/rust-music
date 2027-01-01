@@ -24,6 +24,7 @@ object AppScreenCache {
     var libraryRemotePlaylists: List<BrowseCard>? = null
     var libraryLocalPlaylists: List<LocalPlaylist>? = null
     var libraryHistory: List<Track>? = null
+    var sessionUnlikedIds: MutableSet<String> = mutableSetOf()
     var libraryLoadedAuthVersion: Int = -1
     var libraryLoadedRefreshVersion: Int = -1
 
@@ -54,6 +55,7 @@ object AppScreenCache {
         libraryRemotePlaylists = null
         libraryLocalPlaylists = null
         libraryHistory = null
+        sessionUnlikedIds.clear()
         libraryLoadedAuthVersion = -1
         libraryLoadedRefreshVersion = -1
         searchRecommendations = emptyList()

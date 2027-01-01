@@ -12,6 +12,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.ytmusic.rust.data.AppScreenCache
 import com.ytmusic.rust.data.AppSettingsStore
 import com.ytmusic.rust.data.PlaybackSessionStore
 import java.util.concurrent.atomic.AtomicLong
@@ -77,6 +78,9 @@ class PlaybackController(
     private val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
 
+    private val _historyVersion = MutableStateFlow(0L)
+    val historyVersion: StateFlow<Long> = _historyVersion.asStateFlow()
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             val ctrl = mediaController
@@ -86,6 +90,11 @@ class PlaybackController(
             _state.update { it.copy(isPlaying = if (bufferingOrIdle) false else isPlaying) }
             if (isPlaying && !bufferingOrIdle) {
                 startPositionPolling()
+                _state.value.currentTrack?.let { cur ->
+                    if (lastRecordedVideoId != cur.videoId) {
+                        refreshLikeStateAndRecordPlay(cur)
+                    }
+                }
             } else {
                 stopPositionPolling()
                 persistSession()
@@ -552,6 +561,11 @@ class PlaybackController(
                 runCatching { engine.toggleLike(track) }.getOrNull()
             }
             if (liked != null) {
+                if (liked) {
+                    AppScreenCache.sessionUnlikedIds.remove(track.videoId)
+                } else {
+                    AppScreenCache.sessionUnlikedIds.add(track.videoId)
+                }
                 _state.update { it.copy(isCurrentLiked = liked) }
             }
         }
@@ -579,9 +593,13 @@ class PlaybackController(
 
         if (lastRecordedVideoId != track.videoId) {
             lastRecordedVideoId = track.videoId
+            AppScreenCache.libraryHistory = (
+                listOf(track) + AppScreenCache.libraryHistory.orEmpty().filterNot { it.videoId == track.videoId }
+                ).take(150)
             watchtimeJob?.cancel()
             scope.launch(Dispatchers.IO) {
                 runCatching { engine.recordPlay(track) }
+                _historyVersion.value = _historyVersion.value + 1L
                 runCatching { engine.reportPlaybackStart(track.videoId) }
             }
             watchtimeJob = scope.launch {
@@ -589,6 +607,12 @@ class PlaybackController(
                 if (_state.value.currentTrack?.videoId == track.videoId && _state.value.isPlaying) {
                     withContext(Dispatchers.IO) {
                         runCatching { engine.reportWatchtime(track.videoId, 10u) }
+                    }
+                }
+                delay(20_000L)
+                if (_state.value.currentTrack?.videoId == track.videoId && _state.value.isPlaying) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { engine.reportWatchtime(track.videoId, 30u) }
                     }
                 }
             }

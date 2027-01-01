@@ -2,7 +2,7 @@
 
 Cliente nativo de YouTube Music para Android con **núcleo en Rust** (`ytmusic_core`, expuesto vía **UniFFI**) e interfaz moderna en **Kotlin + Jetpack Compose + Media3/ExoPlayer** con reproducción en segundo plano.
 
-> Versión actual: **`v0.1.0`** (`com.rustmusic.app`). Usa únicamente endpoints públicos de YouTube Music/InnerTube y catálogos públicos de letras sin eludir DRM ni funciones de pago.
+> Versión actual: **`v0.1.1`** (`com.rustmusic.app`). Usa únicamente endpoints públicos de YouTube Music/InnerTube y catálogos públicos de letras sin eludir DRM ni funciones de pago.
 
 ## Características principales
 
@@ -22,8 +22,8 @@ Cliente nativo de YouTube Music para Android con **núcleo en Rust** (`ytmusic_c
 - **Inicio y Búsqueda mejorados:**
   - 4 subpestañas en Inicio (*Para ti*, *Mixes*, *Vídeos*, *Explorar*) con scroll infinito, recarga al deslizar y diseño configurable por apartado (*Cuadros* o *Lista de 4*).
   - **Predicciones en vivo mientras escribes**, historial siempre visible arriba (límite configurable en Ajustes) y recomendaciones compactas renovables.
-- **Cuenta Google opcional:** sincronización de recomendaciones, *Me gusta*, playlists e historial mediante `SAPISIDHASH` (SHA-1).
-- **Apartado «Acerca de» y actualizador integrado:** comprueba nuevas versiones desde **GitHub Releases**, descarga el APK con progreso y lanza el instalador del sistema.
+- **Cuenta Google opcional:** sincronización bidireccional de recomendaciones, *Me gusta*, playlists (crear, añadir, quitar canciones y eliminar) e historial (local + remoto `FEmusic_history`) mediante `SAPISIDHASH` / `1P` / `3P`.
+- **Apartado «Acerca de» y actualizador integrado:** comprueba nuevas versiones desde **GitHub Releases** de forma manual o **automática (diaria, semanal o mensual)**, descarga el APK con progreso y lanza el instalador del sistema.
 
 ## Arquitectura
 

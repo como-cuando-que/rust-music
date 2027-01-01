@@ -212,6 +212,38 @@ impl Storage {
         rows.collect::<Result<Vec<_>, _>>().map_err(map_err)
     }
 
+    pub fn sync_remote_likes(&self, remote_tracks: &[Track]) -> Result<(), YtMusicError> {
+        let conn = self.conn.lock();
+        let base_ts = now_ms() - 86_400_000;
+        for (idx, track) in remote_tracks.iter().enumerate() {
+            let primary_artist_id = track
+                .artists
+                .first()
+                .and_then(|a| a.browse_id.as_deref());
+            conn.execute(
+                "INSERT OR IGNORE INTO liked_tracks (
+                    video_id, title, artist_display, artist_browse_id,
+                    album_title, album_browse_id, duration_text, duration_ms,
+                    thumbnail_url, liked_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    track.video_id,
+                    track.title,
+                    track.artist_display,
+                    primary_artist_id,
+                    track.album_title,
+                    track.album_browse_id,
+                    track.duration_text,
+                    track.duration_ms.map(|v| v as i64),
+                    track.thumbnail_url,
+                    base_ts - (idx as i64 * 1000),
+                ],
+            )
+            .map_err(map_err)?;
+        }
+        Ok(())
+    }
+
     pub fn record_play(&self, track: &Track) -> Result<(), YtMusicError> {
         let conn = self.conn.lock();
         let primary_artist_id = track

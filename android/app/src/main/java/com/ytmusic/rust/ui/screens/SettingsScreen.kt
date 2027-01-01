@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -58,7 +59,6 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
@@ -121,6 +121,7 @@ import com.ytmusic.rust.data.LyricsFontSize
 import com.ytmusic.rust.data.MiniPlayerButton
 import com.ytmusic.rust.data.PlayerSettings
 import com.ytmusic.rust.data.QueueSwipeAction
+import com.ytmusic.rust.data.UpdateCheckInterval
 import com.ytmusic.rust.data.UpdateCheckResult
 import com.ytmusic.rust.data.VisualStyle
 import com.ytmusic.rust.data.formatCacheSizeMb
@@ -160,6 +161,7 @@ fun SettingsScreen(
     currentArtworkUrl: String?,
     retapTick: Int = 0,
     onOpenAccount: () -> Unit,
+    onHistoryCleared: () -> Unit = {},
     onToast: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -1479,6 +1481,7 @@ fun SettingsScreen(
                         onClick = {
                             scope.launch {
                                 withContext(Dispatchers.IO) { runCatching { engine.clearPlayHistory() } }
+                                onHistoryCleared()
                                 onToast("Historial local borrado")
                             }
                         },
@@ -1731,7 +1734,16 @@ fun SettingsScreen(
                         checkingUpdate = true
                         downloadedApkFile = null
                         scope.launch {
-                            updateResult = AppUpdater.checkForUpdates()
+                            val res = AppUpdater.checkForUpdates()
+                            if (res is UpdateCheckResult.UpToDate || res is UpdateCheckResult.UpdateAvailable) {
+                                AppSettingsStore.update {
+                                    it.copy(
+                                        lastUpdateCheckMs = System.currentTimeMillis(),
+                                        dismissedUpdateTag = ""
+                                    )
+                                }
+                            }
+                            updateResult = res
                             checkingUpdate = false
                         }
                     },
@@ -1749,6 +1761,35 @@ fun SettingsScreen(
                         Text("Comprobando…", color = YtTextPrimary, fontSize = 13.sp)
                     } else {
                         Text("Buscar actualizaciones", color = YtTextPrimary, fontSize = 13.sp)
+                    }
+                }
+                HorizontalDivider(color = YtDivider)
+                Text(
+                    text = "Comprobación automática",
+                    color = YtTextPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "Frecuencia para buscar nuevas versiones al abrir la app",
+                    color = YtTextSecondary,
+                    fontSize = 11.sp
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    UpdateCheckInterval.entries.forEach { interval ->
+                        FilterChip(
+                            selected = settings.updateCheckInterval == interval,
+                            onClick = { AppSettingsStore.update { s -> s.copy(updateCheckInterval = interval) } },
+                            shape = chipShape,
+                            label = { Text(interval.label, fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = YtRed,
+                                selectedLabelColor = chipSelectedLabel
+                            )
+                        )
                     }
                 }
             }
@@ -1865,7 +1906,7 @@ private fun AboutLinkRow(
             Text(subtitle, color = YtTextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Icon(
-            imageVector = Icons.Filled.OpenInNew,
+            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
             contentDescription = "Abrir",
             tint = YtTextSecondary,
             modifier = Modifier.size(16.dp)

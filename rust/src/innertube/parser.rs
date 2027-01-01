@@ -1024,10 +1024,18 @@ pub fn parse_playlist(json: &Value, browse_id: &str) -> Option<PlaylistDetail> {
     } else {
         let hdr = json
             .pointer("/header/musicDetailHeaderRenderer")
+            .or_else(|| json.pointer("/header/musicResponsiveHeaderRenderer"))
             .or_else(|| {
                 json.pointer("/header/musicEditablePlaylistDetailHeaderRenderer/header/musicDetailHeaderRenderer")
+            })
+            .or_else(|| {
+                json.pointer("/header/musicEditablePlaylistDetailHeaderRenderer/header/musicResponsiveHeaderRenderer")
             });
-        let pls = json.pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicPlaylistShelfRenderer");
+        let pls = json
+            .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicPlaylistShelfRenderer")
+            .or_else(|| {
+                json.pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicShelfRenderer")
+            });
         let pid = pls
             .and_then(|p| p.get("playlistId"))
             .and_then(|v| v.as_str())
@@ -1219,6 +1227,8 @@ pub fn parse_remote_history(json: &Value) -> Vec<Track> {
     let mut out = Vec::new();
     let sections = json
         .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .or_else(|| json.pointer("/contents/twoColumnBrowseResultsRenderer/secondaryContents/sectionListRenderer/contents"))
+        .or_else(|| json.pointer("/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents"))
         .and_then(|v| v.as_array())
         .map(|v| v.as_slice())
         .unwrap_or(&[]);
@@ -1232,6 +1242,25 @@ pub fn parse_remote_history(json: &Value) -> Vec<Track> {
                 if let Some(resp) = it.get("musicResponsiveListItemRenderer") {
                     if let Some(track) = parse_responsive_track(resp, None, None, None) {
                         out.push(track);
+                    }
+                }
+            }
+        }
+        if let Some(item_sections) = sec
+            .pointer("/itemSectionRenderer/contents")
+            .and_then(|v| v.as_array())
+        {
+            for inner in item_sections {
+                if let Some(items) = inner
+                    .pointer("/musicShelfRenderer/contents")
+                    .and_then(|v| v.as_array())
+                {
+                    for it in items {
+                        if let Some(resp) = it.get("musicResponsiveListItemRenderer") {
+                            if let Some(track) = parse_responsive_track(resp, None, None, None) {
+                                out.push(track);
+                            }
+                        }
                     }
                 }
             }

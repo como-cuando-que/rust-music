@@ -13,6 +13,13 @@ enum class CoverStyle(val label: String) {
     CLASSIC_SQUARE("Cuadrada clásica")
 }
 
+enum class UpdateCheckInterval(val label: String, val intervalMs: Long) {
+    DAILY("Diaria", 24L * 60 * 60 * 1000),
+    WEEKLY("Semanal", 7L * 24 * 60 * 60 * 1000),
+    MONTHLY("Mensual", 30L * 24 * 60 * 60 * 1000),
+    MANUAL("Solo manual", 0L)
+}
+
 enum class VisualStyle(val label: String) {
     LIQUID_GLASS("Liquid Glass"),
     MATERIAL_YOU("Material You"),
@@ -193,7 +200,10 @@ data class PlayerSettings(
     val paxsenixApiKey: String = "",
     val betterLyricsApiUrl: String = "",
     val betterLyricsApiKey: String = "",
-    val simpMusicApiUrl: String = ""
+    val simpMusicApiUrl: String = "",
+    val updateCheckInterval: UpdateCheckInterval = UpdateCheckInterval.DAILY,
+    val lastUpdateCheckMs: Long = 0L,
+    val dismissedUpdateTag: String = ""
 ) {
     val liquidGlassEnabled: Boolean
         get() = visualStyle == VisualStyle.LIQUID_GLASS
@@ -254,6 +264,9 @@ object AppSettingsStore {
     private const val KEY_BL_URL = "betterlyrics_api_url"
     private const val KEY_BL_KEY = "betterlyrics_api_key"
     private const val KEY_SM_URL = "simpmusic_api_url"
+    private const val KEY_UPDATE_CHECK_INTERVAL = "update_check_interval"
+    private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
+    private const val KEY_DISMISSED_UPDATE_TAG = "dismissed_update_tag"
 
     private var prefs: SharedPreferences? = null
     private val _state = MutableStateFlow(PlayerSettings())
@@ -319,6 +332,10 @@ object AppSettingsStore {
             ?.let { name -> AppAccentColor.entries.firstOrNull { it.name == name } }
             ?: AppAccentColor.RUST_RED
 
+        val updateInterval = sp.getString(KEY_UPDATE_CHECK_INTERVAL, null)
+            ?.let { name -> UpdateCheckInterval.entries.firstOrNull { it.name == name } }
+            ?: UpdateCheckInterval.DAILY
+
         val shelfStylesMap = mutableMapOf<String, HomeShelfStyle>()
         sp.getString(KEY_HOME_SHELF_STYLES, null)
             ?.split("\n")
@@ -374,7 +391,10 @@ object AppSettingsStore {
             paxsenixApiKey = sp.getString(KEY_PAXSENIX_KEY, "") ?: "",
             betterLyricsApiUrl = sp.getString(KEY_BL_URL, "") ?: "",
             betterLyricsApiKey = sp.getString(KEY_BL_KEY, "") ?: "",
-            simpMusicApiUrl = sp.getString(KEY_SM_URL, "") ?: ""
+            simpMusicApiUrl = sp.getString(KEY_SM_URL, "") ?: "",
+            updateCheckInterval = updateInterval,
+            lastUpdateCheckMs = sp.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L),
+            dismissedUpdateTag = sp.getString(KEY_DISMISSED_UPDATE_TAG, "") ?: ""
         )
     }
 
@@ -417,6 +437,9 @@ object AppSettingsStore {
             putString(KEY_BL_URL, next.betterLyricsApiUrl)
             putString(KEY_BL_KEY, next.betterLyricsApiKey)
             putString(KEY_SM_URL, next.simpMusicApiUrl)
+            putString(KEY_UPDATE_CHECK_INTERVAL, next.updateCheckInterval.name)
+            putLong(KEY_LAST_UPDATE_CHECK_MS, next.lastUpdateCheckMs)
+            putString(KEY_DISMISSED_UPDATE_TAG, next.dismissedUpdateTag)
             apply()
         }
     }
