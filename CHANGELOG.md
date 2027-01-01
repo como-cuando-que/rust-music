@@ -7,6 +7,15 @@ All notable changes to **Rust Music** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-31
+
+### Added
+- **In-app version changelog dialog:** Added **«Novedades de esta versión»** under *Settings → About*, fetching the current release notes from GitHub Releases (with offline fallback) inside an adaptive scrollable dialog matching your active theme (*Original*, *Material You*, or *Liquid Glass*).
+- **Full repository changelog link:** Added **«Ver changelog completo en GitHub»** under *Settings → About*, opening `CHANGELOG.es.md` or `CHANGELOG.md` according to the device locale.
+
+### Changed
+- **Localized release notes parser:** Both the *About* updater card and the startup auto-update dialog now parse bilingual GitHub Release bodies, displaying clean plain-text notes in Spanish or English without raw `<details>` HTML tags, Markdown markers, or download footer tables.
+
 ## [0.1.1] - 2026-12-31
 
 ### Added
@@ -42,5 +51,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Google Account sign-in** via WebView cookie extraction and `SAPISIDHASH` authentication.
 - **About section & in-app updater** powered by GitHub Releases.
 
+[0.2.0]: https://github.com/como-cuando-que/rust-music/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/como-cuando-que/rust-music/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/como-cuando-que/rust-music/releases/tag/v0.1.0

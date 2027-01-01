@@ -715,8 +715,13 @@ fun YtMusicRoot(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (info.releaseNotes.isNotBlank()) {
+                            val formattedNotes = remember(info.releaseNotes) {
+                                AppUpdater.formatLocalizedReleaseNotes(info.releaseNotes).take(600)
+                            }
                             Text(
-                                text = info.releaseNotes.take(400),
+                                text = formattedNotes.ifBlank {
+                                    "Hay una actualización disponible para Rust Music en GitHub Releases."
+                                },
                                 color = YtTextSecondary,
                                 fontSize = 12.5.sp,
                                 lineHeight = 17.sp

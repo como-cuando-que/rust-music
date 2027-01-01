@@ -28,13 +28,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -49,6 +52,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -59,6 +63,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
@@ -87,6 +92,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -107,6 +113,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.ytmusic.rust.BuildConfig
 import com.ytmusic.rust.data.ALL_LYRICS_PROVIDERS
 import com.ytmusic.rust.data.AppAccentColor
@@ -128,6 +135,7 @@ import com.ytmusic.rust.data.formatCacheSizeMb
 import com.ytmusic.rust.playback.AudioCacheManager
 import com.ytmusic.rust.ui.components.BlurredAlbumBackdrop
 import com.ytmusic.rust.ui.components.LiquidGlassSlider
+import com.ytmusic.rust.ui.components.adaptiveDialogModifier
 import com.ytmusic.rust.ui.components.adaptiveMenuContainerColor
 import com.ytmusic.rust.ui.components.adaptiveMenuShape
 import com.ytmusic.rust.ui.components.liquidGlass
@@ -176,6 +184,10 @@ fun SettingsScreen(
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var downloadDetail by remember { mutableStateOf("") }
     var downloadedApkFile by remember { mutableStateOf<File?>(null) }
+    var showVersionChangelog by remember { mutableStateOf(false) }
+    var loadingVersionChangelog by remember { mutableStateOf(false) }
+    var versionChangelogText by remember { mutableStateOf("") }
+    var versionChangelogIsRemote by remember { mutableStateOf(true) }
 
     fun openExternalUrl(url: String) {
         runCatching {
@@ -1608,12 +1620,17 @@ fun SettingsScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         if (info.releaseNotes.isNotBlank()) {
-                            Text(
-                                text = info.releaseNotes.take(400),
-                                color = YtTextSecondary,
-                                fontSize = 11.5.sp,
-                                lineHeight = 16.sp
-                            )
+                            val formattedNotes = remember(info.releaseNotes) {
+                                AppUpdater.formatLocalizedReleaseNotes(info.releaseNotes).take(600)
+                            }
+                            if (formattedNotes.isNotBlank()) {
+                                Text(
+                                    text = formattedNotes,
+                                    color = YtTextSecondary,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp
+                                )
+                            }
                         }
                         if (downloadingUpdate) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1796,6 +1813,13 @@ fun SettingsScreen(
         }
 
         item(key = "about_github", contentType = "card_about_github") {
+            val changelogFileName = if (Locale.getDefault().language.startsWith("es", ignoreCase = true)) {
+                "CHANGELOG.es.md"
+            } else {
+                "CHANGELOG.md"
+            }
+            val fullChangelogUrl = "$repoUrl/blob/main/$changelogFileName"
+            val currentTag = "v${BuildConfig.VERSION_NAME}"
             Column(modifier = cardMod, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = "Comunidad y GitHub",
@@ -1804,6 +1828,34 @@ fun SettingsScreen(
                     fontWeight = FontWeight.SemiBold
                 )
                 Spacer(Modifier.height(2.dp))
+                AboutLinkRow(
+                    icon = Icons.Filled.NewReleases,
+                    iconTint = Color(0xFF80CBC4),
+                    title = "Novedades de esta versión ($currentTag)",
+                    subtitle = "Ver notas de lanzamiento dentro de la app",
+                    showExternalIcon = false,
+                    onClick = {
+                        showVersionChangelog = true
+                        if (versionChangelogText.isBlank()) {
+                            loadingVersionChangelog = true
+                            scope.launch {
+                                val (notes, isRemote) = AppUpdater.fetchReleaseNotesForTag(currentTag)
+                                versionChangelogText = notes
+                                versionChangelogIsRemote = isRemote
+                                loadingVersionChangelog = false
+                            }
+                        }
+                    }
+                )
+                HorizontalDivider(color = YtDivider)
+                AboutLinkRow(
+                    icon = Icons.Filled.Description,
+                    iconTint = Color(0xFFCE93D8),
+                    title = "Ver changelog completo en GitHub",
+                    subtitle = changelogFileName,
+                    onClick = { openExternalUrl(fullChangelogUrl) }
+                )
+                HorizontalDivider(color = YtDivider)
                 AboutLinkRow(
                     icon = Icons.Filled.Star,
                     iconTint = Color(0xFFFFD54F),
@@ -1881,6 +1933,119 @@ fun SettingsScreen(
             }
         }
     }
+
+    if (showVersionChangelog) {
+        val currentTag = "v${BuildConfig.VERSION_NAME}"
+        val tagReleaseUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/tag/$currentTag"
+        Dialog(onDismissRequest = { showVersionChangelog = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(adaptiveDialogModifier())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.NewReleases,
+                        contentDescription = null,
+                        tint = Color(0xFF80CBC4),
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Novedades de $currentTag",
+                            color = YtTextPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Rust Music • Build ${BuildConfig.VERSION_CODE}",
+                            color = YtTextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
+                HorizontalDivider(color = YtDivider)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 380.dp)
+                ) {
+                    if (loadingVersionChangelog) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = YtRed,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Text(
+                                text = "Cargando notas de $currentTag…",
+                                color = YtTextSecondary,
+                                fontSize = 12.5.sp
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = versionChangelogText.ifBlank {
+                                    "No hay notas disponibles para esta versión."
+                                },
+                                color = YtTextPrimary,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp
+                            )
+                            if (!versionChangelogIsRemote) {
+                                Text(
+                                    text = "Mostrando notas integradas sin conexión.",
+                                    color = YtTextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = { openExternalUrl(tagReleaseUrl) }) {
+                        Text("Ver en GitHub", color = YtTextSecondary, fontSize = 12.5.sp)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Button(
+                        onClick = { showVersionChangelog = false },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = YtRed,
+                            contentColor = if (settings.visualStyle == VisualStyle.MATERIAL_YOU) {
+                                LocalCoverPalette.current?.onPrimary ?: Color(0xFF101218)
+                            } else {
+                                Color.White
+                            }
+                        ),
+                        shape = CircleShape
+                    ) {
+                        Text("Cerrar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1889,6 +2054,7 @@ private fun AboutLinkRow(
     iconTint: Color,
     title: String,
     subtitle: String,
+    showExternalIcon: Boolean = true,
     onClick: () -> Unit
 ) {
     Row(
@@ -1906,7 +2072,7 @@ private fun AboutLinkRow(
             Text(subtitle, color = YtTextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Icon(
-            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+            imageVector = if (showExternalIcon) Icons.AutoMirrored.Filled.OpenInNew else Icons.Filled.ChevronRight,
             contentDescription = "Abrir",
             tint = YtTextSecondary,
             modifier = Modifier.size(16.dp)

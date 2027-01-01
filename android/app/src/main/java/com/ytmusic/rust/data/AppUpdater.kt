@@ -14,6 +14,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 data class ReleaseUpdateInfo(
@@ -41,6 +42,128 @@ object AppUpdater {
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+    }
+
+    @Volatile
+    private var cachedTagNotes: Pair<String, String>? = null
+
+    private const val LOCAL_CURRENT_NOTES_ES = """Añadido
+• Diálogo de novedades de la versión actual dentro de la app (Ajustes → Acerca de).
+• Enlace directo al changelog completo en GitHub (CHANGELOG.es.md / CHANGELOG.md según el idioma del dispositivo).
+• Lectura localizada y limpia de las notas de lanzamiento en el actualizador de Acerca de y en el aviso automático al abrir la app."""
+
+    private const val LOCAL_CURRENT_NOTES_EN = """Added
+• In-app release notes dialog for the current version (Settings → About).
+• Direct link to the full changelog on GitHub (CHANGELOG.md / CHANGELOG.es.md based on device locale).
+• Clean localized release-notes formatting in both the About updater card and the startup auto-update dialog."""
+
+    /**
+     * Extracts the localized portion (Spanish <details> block or English main notes)
+     * from a bilingual GitHub Release Markdown body and cleans Markdown/HTML tokens
+     * for crisp plain-text rendering inside Compose dialogs and cards.
+     */
+    fun formatLocalizedReleaseNotes(
+        rawMarkdown: String,
+        preferSpanish: Boolean = Locale.getDefault().language.startsWith("es", ignoreCase = true)
+    ): String {
+        val normalized = rawMarkdown.replace("\r\n", "\n").trim()
+        if (normalized.isEmpty()) return ""
+
+        val detailsRegex = Regex("""<details[^>]*>([\s\S]*?)</details>""", RegexOption.IGNORE_CASE)
+        val summaryRegex = Regex("""<summary[^>]*>[\s\S]*?</summary>""", RegexOption.IGNORE_CASE)
+
+        val selectedSection = if (preferSpanish) {
+            val esBlock = detailsRegex.findAll(normalized)
+                .map { it.groupValues[1] }
+                .firstOrNull { block ->
+                    block.contains("Español", ignoreCase = true) ||
+                        block.contains("Spanish", ignoreCase = true)
+                }
+                ?: detailsRegex.find(normalized)?.groupValues?.getOrNull(1)
+            if (esBlock != null) {
+                esBlock.replace(summaryRegex, "")
+            } else {
+                stripReleaseFooter(normalized)
+            }
+        } else {
+            stripReleaseFooter(normalized.replace(detailsRegex, ""))
+        }
+
+        return cleanMarkdownForDisplay(selectedSection)
+    }
+
+    private fun stripReleaseFooter(text: String): String {
+        var cut = text
+        val footerMarkers = listOf(
+            "\n## Download & Checksum",
+            "\n## Descarga y verificación",
+            "\n## Download",
+            "\n**Full Changelog:**",
+            "\n**Changelog completo:**"
+        )
+        for (marker in footerMarkers) {
+            val idx = cut.indexOf(marker, ignoreCase = true)
+            if (idx >= 0) {
+                cut = cut.substring(0, idx)
+            }
+        }
+        return cut.trimEnd().removeSuffix("---").trim()
+    }
+
+    private fun cleanMarkdownForDisplay(text: String): String {
+        var s = text
+            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</?(?:strong|em|b|i|p|div|span)[^>]*>""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^>\s*\[!(?:TIP|NOTE|IMPORTANT|WARNING|CAUTION)\]\s*$""", RegexOption.MULTILINE), "")
+            .replace(Regex("""^>\s?""", RegexOption.MULTILINE), "")
+            .replace(Regex("""^#{1,6}\s+(.+)$""", RegexOption.MULTILINE), "$1")
+            .replace(Regex("""\[([^\]]+)]\([^)]+\)"""), "$1")
+            .replace("**", "")
+            .replace("__", "")
+            .replace("`", "")
+            .replace(Regex("""^(\s*)[-*]\s+""", RegexOption.MULTILINE), "$1• ")
+            .replace(Regex("""^-{3,}\s*$""", RegexOption.MULTILINE), "")
+            .replace(Regex("""\n{3,}"""), "\n\n")
+            .trim()
+        // Drop any accidental duplicate horizontal whitespace on blank lines
+        s = s.lines().joinToString("\n") { it.trimEnd() }.replace(Regex("""\n{3,}"""), "\n\n").trim()
+        return s
+    }
+
+    /**
+     * Fetches and formats the release notes for [tagName] from GitHub Releases.
+     * Returns Pair(formattedNotes, fromRemote). Falls back to bundled current-version notes if offline.
+     */
+    suspend fun fetchReleaseNotesForTag(
+        tagName: String = "v${BuildConfig.VERSION_NAME}",
+        repo: String = BuildConfig.GITHUB_REPO
+    ): Pair<String, Boolean> = withContext(Dispatchers.IO) {
+        val preferSpanish = Locale.getDefault().language.startsWith("es", ignoreCase = true)
+        cachedTagNotes?.takeIf { it.first == tagName }?.let {
+            return@withContext it.second to true
+        }
+        val remoteNotes = runCatching {
+            val req = Request.Builder()
+                .url("https://api.github.com/repos/$repo/releases/tags/$tagName")
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "RustMusic/${BuildConfig.VERSION_NAME}")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val rawNotes = JSONObject(body).optString("body").trim()
+                val formatted = formatLocalizedReleaseNotes(rawNotes, preferSpanish)
+                formatted.ifBlank { null }
+            }
+        }.getOrNull()
+
+        if (!remoteNotes.isNullOrBlank()) {
+            cachedTagNotes = tagName to remoteNotes
+            remoteNotes to true
+        } else {
+            val fallback = if (preferSpanish) LOCAL_CURRENT_NOTES_ES else LOCAL_CURRENT_NOTES_EN
+            fallback to false
+        }
     }
 
     /**
