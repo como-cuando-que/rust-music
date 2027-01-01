@@ -1,0 +1,699 @@
+pub mod innertube;
+pub mod models;
+pub mod queue;
+pub mod storage;
+
+use crate::innertube::auth::AuthSession;
+use crate::innertube::lyrics::{
+    fetch_lyrics, fetch_lyrics_with_options, probe_all_lyrics_providers, LyricsCache,
+};
+use crate::innertube::parser::{
+    parse_account_info, parse_album, parse_artist, parse_home_or_explore, parse_next_radio,
+    parse_playlist, parse_remote_history, parse_remote_playlists, parse_search, parse_suggestions,
+};
+use crate::innertube::stream::{
+    fetch_stream_chunk as resolve_chunk, resolve_audio_stream, resolve_audio_stream_fallback,
+    StreamCache,
+};
+use crate::innertube::InnerTubeClient;
+use crate::models::{
+    AccountInfo, AlbumDetail, ArtistDetail, BrowseCard, HomePage, LocalPlaylist,
+    LyricsProviderCandidate, LyricsQueryOptions, LyricsResult, PlaylistDetail, QueueState,
+    SearchFilter, SearchResult, StreamInfo, Track, YtMusicError,
+};
+use crate::queue::QueueManager;
+use crate::storage::Storage;
+use parking_lot::RwLock;
+use rand::Rng;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::runtime::{Builder, Runtime};
+
+uniffi::setup_scaffolding!();
+
+fn generate_cpn() -> String {
+    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+    let mut rng = rand::thread_rng();
+    (0..16)
+        .map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char)
+        .collect()
+}
+
+#[derive(uniffi::Object)]
+pub struct YtMusicEngine {
+    rt: Runtime,
+    client: InnerTubeClient,
+    stream_cache: StreamCache,
+    lyrics_cache: LyricsCache,
+    cpn_map: RwLock<HashMap<String, String>>,
+    storage: Storage,
+    queue: QueueManager,
+}
+
+#[uniffi::export]
+impl YtMusicEngine {
+    #[uniffi::constructor]
+    pub fn new(db_path: String, hl: String, gl: String) -> Result<Arc<Self>, YtMusicError> {
+        let rt = Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| YtMusicError::Network(format!("Tokio runtime init failed: {e}")))?;
+        let client = InnerTubeClient::new(hl, gl)?;
+        let storage = Storage::open(&db_path)?;
+        if let Ok(Some(saved_auth)) = storage.load_auth_session() {
+            client.set_auth(Some(saved_auth));
+        }
+        Ok(Arc::new(Self {
+            rt,
+            client,
+            stream_cache: StreamCache::new(),
+            lyrics_cache: LyricsCache::new(),
+            cpn_map: RwLock::new(HashMap::new()),
+            storage,
+            queue: QueueManager::new(),
+        }))
+    }
+
+    // --- Google Account Auth & Sync ---
+
+    pub fn sign_in_with_cookies(
+        &self,
+        cookie: String,
+        data_sync_id: Option<String>,
+        visitor_data: Option<String>,
+    ) -> Result<AccountInfo, YtMusicError> {
+        let session = AuthSession {
+            cookie: cookie.trim().to_string(),
+            data_sync_id: data_sync_id.filter(|s| !s.trim().is_empty()),
+            visitor_data: visitor_data.filter(|s| !s.trim().is_empty()),
+            account_name: None,
+            account_handle: None,
+            account_avatar: None,
+        };
+        self.client.set_auth(Some(session.clone()));
+
+        let info = self
+            .rt
+            .block_on(async { self.client.fetch_account_menu().await })
+            .map(|j| parse_account_info(&j))
+            .unwrap_or(AccountInfo {
+                signed_in: true,
+                name: None,
+                handle: None,
+                avatar_url: None,
+            });
+
+        let saved = AuthSession {
+            account_name: info.name.clone(),
+            account_handle: info.handle.clone(),
+            account_avatar: info.avatar_url.clone(),
+            ..session
+        };
+        self.storage.save_auth_session(&saved)?;
+        self.client.set_auth(Some(saved));
+        Ok(info)
+    }
+
+    pub fn sign_out(&self) -> Result<(), YtMusicError> {
+        self.client.set_auth(None);
+        self.storage.clear_auth_session()?;
+        Ok(())
+    }
+
+    pub fn get_account_info(&self) -> AccountInfo {
+        if let Some(auth) = self.client.get_auth() {
+            AccountInfo {
+                signed_in: true,
+                name: auth.account_name,
+                handle: auth.account_handle,
+                avatar_url: auth.account_avatar,
+            }
+        } else {
+            AccountInfo {
+                signed_in: false,
+                name: None,
+                handle: None,
+                avatar_url: None,
+            }
+        }
+    }
+
+    pub fn get_remote_playlists(&self) -> Result<Vec<BrowseCard>, YtMusicError> {
+        self.rt.block_on(async {
+            let json = self
+                .client
+                .browse(Some("FEmusic_liked_playlists"), None)
+                .await?;
+            Ok(parse_remote_playlists(&json))
+        })
+    }
+
+    pub fn get_remote_liked_tracks(&self) -> Result<Vec<Track>, YtMusicError> {
+        self.rt.block_on(async {
+            let json = self.client.browse(Some("VLLM"), None).await?;
+            Ok(parse_playlist(&json, "VLLM")
+                .map(|p| p.tracks)
+                .unwrap_or_default())
+        })
+    }
+
+    pub fn get_remote_history(&self) -> Result<Vec<Track>, YtMusicError> {
+        self.rt.block_on(async {
+            let json = self.client.browse(Some("FEmusic_history"), None).await?;
+            Ok(parse_remote_history(&json))
+        })
+    }
+
+    pub fn create_remote_playlist(&self, title: String) -> Result<String, YtMusicError> {
+        self.rt
+            .block_on(self.client.create_remote_playlist(title.trim()))
+    }
+
+    pub fn add_track_to_remote_playlist(
+        &self,
+        playlist_id: String,
+        video_id: String,
+    ) -> Result<(), YtMusicError> {
+        self.rt
+            .block_on(self.client.add_video_to_remote_playlist(&playlist_id, &video_id))
+    }
+
+    pub fn report_playback_start(&self, video_id: String) -> Result<(), YtMusicError> {
+        if !self.client.is_signed_in() {
+            return Ok(());
+        }
+        let info = self.stream_cache.get(&video_id).or_else(|| {
+            self.rt
+                .block_on(resolve_audio_stream(&self.client, &self.stream_cache, &video_id))
+                .ok()
+        });
+        let Some(base_url) = info.and_then(|s| s.playback_url) else {
+            return Ok(());
+        };
+        let cpn = generate_cpn();
+        self.cpn_map.write().insert(video_id, cpn.clone());
+        self.rt
+            .block_on(self.client.send_playback_stat(&base_url, &cpn, None))
+    }
+
+    pub fn report_watchtime(&self, video_id: String, elapsed_secs: u32) -> Result<(), YtMusicError> {
+        if !self.client.is_signed_in() {
+            return Ok(());
+        }
+        let Some(info) = self.stream_cache.get(&video_id) else {
+            return Ok(());
+        };
+        let Some(base_url) = info.watchtime_url else {
+            return Ok(());
+        };
+        let cpn = self
+            .cpn_map
+            .read()
+            .get(&video_id)
+            .cloned()
+            .unwrap_or_else(generate_cpn);
+        self.rt
+            .block_on(self.client.send_playback_stat(&base_url, &cpn, Some(elapsed_secs)))
+    }
+
+    pub fn get_lyrics(
+        &self,
+        video_id: String,
+        title: String,
+        artist: String,
+        duration_ms: Option<u64>,
+    ) -> Result<LyricsResult, YtMusicError> {
+        self.rt.block_on(fetch_lyrics(
+            &self.client,
+            &self.lyrics_cache,
+            &video_id,
+            &title,
+            &artist,
+            duration_ms,
+        ))
+    }
+
+    pub fn get_lyrics_with_options(
+        &self,
+        video_id: String,
+        title: String,
+        artist: String,
+        duration_ms: Option<u64>,
+        options: LyricsQueryOptions,
+    ) -> Result<LyricsResult, YtMusicError> {
+        self.rt.block_on(fetch_lyrics_with_options(
+            &self.client,
+            &self.lyrics_cache,
+            &video_id,
+            &title,
+            &artist,
+            duration_ms,
+            &options,
+        ))
+    }
+
+    pub fn clear_lyrics_cache(&self) {
+        self.lyrics_cache.clear();
+    }
+
+    pub fn probe_all_lyrics_providers(
+        &self,
+        video_id: String,
+        title: String,
+        artist: String,
+        duration_ms: Option<u64>,
+        options: LyricsQueryOptions,
+    ) -> Vec<LyricsProviderCandidate> {
+        self.rt.block_on(probe_all_lyrics_providers(
+            &self.client,
+            &self.lyrics_cache,
+            &video_id,
+            &title,
+            &artist,
+            duration_ms,
+            &options,
+        ))
+    }
+
+    pub fn set_manual_lyrics(&self, video_id: String, result: LyricsResult) {
+        self.lyrics_cache.put_manual(&video_id, result);
+    }
+
+    pub fn clear_manual_lyrics(&self, video_id: String) {
+        self.lyrics_cache.clear_manual(&video_id);
+    }
+
+    pub fn get_home(&self) -> Result<HomePage, YtMusicError> {
+        self.rt.block_on(async {
+            let json = self.client.browse(Some("FEmusic_home"), None).await?;
+            Ok(parse_home_or_explore(&json))
+        })
+    }
+
+    pub fn get_explore(&self) -> Result<HomePage, YtMusicError> {
+        self.rt.block_on(async {
+            let json = self.client.browse(Some("FEmusic_explore"), None).await?;
+            Ok(parse_home_or_explore(&json))
+        })
+    }
+
+    pub fn get_home_continuation(&self, token: String) -> Result<HomePage, YtMusicError> {
+        self.rt.block_on(async {
+            let json = self.client.browse(None, Some(&token)).await?;
+            Ok(parse_home_or_explore(&json))
+        })
+    }
+
+    pub fn search(&self, query: String, filter: SearchFilter) -> Result<SearchResult, YtMusicError> {
+        let trimmed = query.trim().to_string();
+        if trimmed.is_empty() {
+            return Ok(SearchResult {
+                query: String::new(),
+                shelves: vec![],
+                continuation: None,
+            });
+        }
+        let _ = self.storage.save_search_query(&trimmed);
+        self.rt.block_on(async {
+            let json = self.client.search(&trimmed, filter, None).await?;
+            Ok(parse_search(&json, &trimmed))
+        })
+    }
+
+    pub fn search_continuation(&self, token: String) -> Result<SearchResult, YtMusicError> {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return Ok(SearchResult {
+                query: String::new(),
+                shelves: vec![],
+                continuation: None,
+            });
+        }
+        self.rt.block_on(async {
+            let json = self
+                .client
+                .search("", SearchFilter::All, Some(trimmed))
+                .await?;
+            Ok(parse_search(&json, ""))
+        })
+    }
+
+    pub fn get_search_suggestions(&self, input: String) -> Result<Vec<String>, YtMusicError> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Ok(vec![]);
+        }
+        self.rt.block_on(async {
+            if let Ok(json) = self.client.search_suggestions(trimmed).await {
+                let parsed = parse_suggestions(&json);
+                if !parsed.is_empty() {
+                    return Ok(parsed);
+                }
+            }
+            Ok(self
+                .client
+                .public_search_suggestions(trimmed)
+                .await
+                .unwrap_or_default())
+        })
+    }
+
+    pub fn get_album(&self, browse_id: String) -> Result<AlbumDetail, YtMusicError> {
+        self.rt.block_on(async {
+            let json = self.client.browse(Some(&browse_id), None).await?;
+            parse_album(&json, &browse_id)
+                .ok_or_else(|| YtMusicError::NotFound(format!("Album {browse_id} not parsed")))
+        })
+    }
+
+    pub fn get_artist(&self, browse_id: String) -> Result<ArtistDetail, YtMusicError> {
+        self.rt.block_on(async {
+            let json = self.client.browse(Some(&browse_id), None).await?;
+            parse_artist(&json, &browse_id)
+                .ok_or_else(|| YtMusicError::NotFound(format!("Artist {browse_id} not parsed")))
+        })
+    }
+
+    pub fn get_playlist(&self, browse_id: String) -> Result<PlaylistDetail, YtMusicError> {
+        let normalized = if browse_id.starts_with("PL")
+            || browse_id.starts_with("RDCLAK")
+            || browse_id.starts_with("OLAK")
+        {
+            format!("VL{browse_id}")
+        } else {
+            browse_id.clone()
+        };
+        self.rt.block_on(async {
+            let json = self.client.browse(Some(&normalized), None).await?;
+            parse_playlist(&json, &normalized)
+                .ok_or_else(|| YtMusicError::NotFound(format!("Playlist {normalized} not parsed")))
+        })
+    }
+
+    pub fn get_radio_queue(&self, video_id: String) -> Result<Vec<Track>, YtMusicError> {
+        self.rt.block_on(async {
+            let json = self.client.next_radio(&video_id, None).await?;
+            Ok(parse_next_radio(&json))
+        })
+    }
+
+    pub fn get_stream_info(&self, video_id: String) -> Result<StreamInfo, YtMusicError> {
+        self.rt
+            .block_on(resolve_audio_stream(&self.client, &self.stream_cache, &video_id))
+    }
+
+    pub fn get_stream_info_fallback(&self, video_id: String) -> Result<StreamInfo, YtMusicError> {
+        self.rt.block_on(resolve_audio_stream_fallback(
+            &self.client,
+            &self.stream_cache,
+            &video_id,
+        ))
+    }
+
+    pub fn fetch_stream_chunk(
+        &self,
+        url: String,
+        user_agent: String,
+        start: u64,
+        end: u64,
+    ) -> Result<Vec<u8>, YtMusicError> {
+        self.rt
+            .block_on(resolve_chunk(&self.client, &url, &user_agent, start, end))
+    }
+
+    pub fn invalidate_stream_cache(&self, video_id: String) {
+        self.stream_cache.invalidate(&video_id);
+    }
+
+    // --- Queue operations ---
+
+    pub fn queue_set(&self, tracks: Vec<Track>, start_index: i32) -> QueueState {
+        self.queue.set_queue(tracks, start_index)
+    }
+
+    pub fn queue_append(&self, tracks: Vec<Track>) -> QueueState {
+        self.queue.append_tracks(tracks)
+    }
+
+    pub fn queue_play_next(&self, track: Track) -> QueueState {
+        self.queue.play_next(track)
+    }
+
+    pub fn queue_remove(&self, index: i32) -> QueueState {
+        self.queue.remove_at(index)
+    }
+
+    pub fn queue_move(&self, from: i32, to: i32) -> QueueState {
+        self.queue.move_track(from, to)
+    }
+
+    pub fn queue_set_index(&self, index: i32) -> QueueState {
+        self.queue.set_current_index(index)
+    }
+
+    pub fn queue_toggle_shuffle(&self) -> QueueState {
+        self.queue.toggle_shuffle()
+    }
+
+    pub fn queue_cycle_repeat(&self) -> QueueState {
+        self.queue.cycle_repeat_mode()
+    }
+
+    pub fn queue_state(&self) -> QueueState {
+        self.queue.get_state()
+    }
+
+    // --- Local SQLite Library ---
+
+    pub fn toggle_like(&self, track: Track) -> Result<bool, YtMusicError> {
+        let new_liked = self.storage.toggle_like(&track)?;
+        if self.client.is_signed_in() {
+            let _ = self.rt.block_on(self.client.like_video(&track.video_id, new_liked));
+        }
+        Ok(new_liked)
+    }
+
+    pub fn is_liked(&self, video_id: String) -> Result<bool, YtMusicError> {
+        self.storage.is_liked(&video_id)
+    }
+
+    pub fn get_liked_tracks(&self) -> Result<Vec<Track>, YtMusicError> {
+        self.storage.get_liked_tracks()
+    }
+
+    pub fn record_play(&self, track: Track) -> Result<(), YtMusicError> {
+        self.storage.record_play(&track)
+    }
+
+    pub fn get_play_history(&self, limit: u32) -> Result<Vec<Track>, YtMusicError> {
+        self.storage.get_play_history(limit)
+    }
+
+    pub fn clear_play_history(&self) -> Result<(), YtMusicError> {
+        self.storage.clear_play_history()
+    }
+
+    pub fn create_playlist(&self, name: String) -> Result<LocalPlaylist, YtMusicError> {
+        self.storage.create_playlist(&name)
+    }
+
+    pub fn rename_playlist(&self, id: i64, name: String) -> Result<(), YtMusicError> {
+        self.storage.rename_playlist(id, &name)
+    }
+
+    pub fn delete_playlist(&self, id: i64) -> Result<(), YtMusicError> {
+        self.storage.delete_playlist(id)
+    }
+
+    pub fn get_local_playlists(&self) -> Result<Vec<LocalPlaylist>, YtMusicError> {
+        self.storage.list_playlists()
+    }
+
+    pub fn get_local_playlist(&self, id: i64) -> Result<PlaylistDetail, YtMusicError> {
+        self.storage.get_local_playlist_detail(id)
+    }
+
+    pub fn add_track_to_playlist(&self, playlist_id: i64, track: Track) -> Result<(), YtMusicError> {
+        self.storage.add_track_to_playlist(playlist_id, &track)
+    }
+
+    pub fn remove_track_from_playlist(
+        &self,
+        playlist_id: i64,
+        video_id: String,
+    ) -> Result<(), YtMusicError> {
+        self.storage.remove_track_from_playlist(playlist_id, &video_id)
+    }
+
+    pub fn get_search_history(&self) -> Result<Vec<String>, YtMusicError> {
+        self.storage.get_search_history(20)
+    }
+
+    pub fn delete_search_query(&self, query: String) -> Result<(), YtMusicError> {
+        self.storage.delete_search_query(&query)
+    }
+
+    pub fn clear_search_history(&self) -> Result<(), YtMusicError> {
+        self.storage.clear_search_history()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn test_live_innertube_end_to_end() {
+        let engine = YtMusicEngine::new(":memory:".into(), "es".into(), "US".into()).unwrap();
+
+        let home = engine.get_home().unwrap();
+        println!("Home shelves: {}", home.shelves.len());
+        assert!(!home.shelves.is_empty(), "Home should have shelves");
+
+        let explore = engine.get_explore().unwrap();
+        println!("Explore shelves: {}", explore.shelves.len());
+        assert!(!explore.shelves.is_empty(), "Explore should have shelves");
+
+        let sug = engine.get_search_suggestions("daft p".into()).unwrap();
+        println!("Suggestions: {:?}", sug);
+        assert!(!sug.is_empty(), "Suggestions should not be empty");
+
+        let search_all = engine
+            .search("daft punk instant crush".into(), SearchFilter::All)
+            .unwrap();
+        let total_all_items: usize = search_all.shelves.iter().map(|s| s.items.len()).sum();
+        println!(
+            "Search ALL shelves: {}, total items: {}",
+            search_all.shelves.len(),
+            total_all_items
+        );
+        assert!(
+            total_all_items >= 10,
+            "Unfiltered search should return >= 10 items, got {total_all_items}"
+        );
+
+        let search = engine.search("daft punk".into(), SearchFilter::Songs).unwrap();
+        println!("Search song shelves: {}, first count: {}", search.shelves.len(), search.shelves[0].items.len());
+        assert!(!search.shelves.is_empty());
+
+        let album = engine.get_album("MPREb_K8qWMWVqXGi".into()).unwrap();
+        println!("Album '{}' by '{}' tracks={}", album.title, album.artist_name, album.tracks.len());
+        assert!(album.tracks.len() >= 10);
+
+        let artist_id = album.artist_browse_id.clone().expect("album artist id");
+        let artist = engine.get_artist(artist_id).unwrap();
+        println!("Artist '{}' top_songs={} shelves={}", artist.name, artist.top_songs.len(), artist.shelves.len());
+        assert!(!artist.top_songs.is_empty());
+
+        // Playlist from Home if available
+        if let Some(pl_card) = home
+            .shelves
+            .iter()
+            .flat_map(|s| s.items.iter())
+            .find(|c| c.browse_id.as_deref().map(|b| b.starts_with("VL")).unwrap_or(false))
+        {
+            let bid = pl_card.browse_id.clone().unwrap();
+            let pl = engine.get_playlist(bid).unwrap();
+            println!("Playlist '{}' tracks={}", pl.title, pl.tracks.len());
+            assert!(!pl.tracks.is_empty());
+        }
+
+        let radio = engine.get_radio_queue("a5uQMwRMHcs".into()).unwrap();
+        println!("Radio queue tracks: {}", radio.len());
+        assert!(radio.len() >= 5);
+        for tr in radio.iter().take(5) {
+            assert!(
+                tr.thumbnail_url.is_some(),
+                "Radio track '{}' ({}) missing thumbnail_url",
+                tr.title,
+                tr.video_id
+            );
+        }
+        println!("Radio first 5 thumbnails OK, sample={:?}", radio[0].thumbnail_url);
+
+        let stream = engine.get_stream_info("a5uQMwRMHcs".into()).unwrap();
+        println!(
+            "Stream client={} mime={} bitrate={} dur={:?} len={:?} playback_url={}",
+            stream.client_used,
+            stream.mime_type,
+            stream.bitrate,
+            stream.duration_ms,
+            stream.content_length,
+            stream.playback_url.is_some()
+        );
+        assert!(stream.content_length.is_some(), "Stream should expose content_length");
+        assert!(stream.playback_url.is_some(), "Stream should expose playback_url");
+
+        let lyrics = engine
+            .get_lyrics(
+                "a5uQMwRMHcs".into(),
+                "Instant Crush (feat. Julian Casablancas)".into(),
+                "Daft Punk".into(),
+                Some(338_000),
+            )
+            .unwrap();
+        println!(
+            "Lyrics source={} synced={} word_synced={} lines={}",
+            lyrics.source,
+            lyrics.is_synced,
+            lyrics.is_word_synced,
+            lyrics.lines.len()
+        );
+        assert!(!lyrics.lines.is_empty(), "Lyrics should have lines");
+
+        for provider in ["paxsenix_apple", "lrcred", "kugou", "netease"] {
+            let res = engine.get_lyrics_with_options(
+                "a5uQMwRMHcs".into(),
+                "Instant Crush (feat. Julian Casablancas)".into(),
+                "Daft Punk".into(),
+                Some(338_000),
+                LyricsQueryOptions {
+                    enabled_providers: vec![provider.into()],
+                    paxsenix_api_key: None,
+                    betterlyrics_api_url: None,
+                    betterlyrics_api_key: None,
+                    simpmusic_api_url: None,
+                },
+            );
+            match res {
+                Ok(r) => println!(
+                    "  provider={provider} -> source='{}' synced={} word_synced={} lines={}",
+                    r.source,
+                    r.is_synced,
+                    r.is_word_synced,
+                    r.lines.len()
+                ),
+                Err(e) => println!("  provider={provider} -> ERR {e}"),
+            }
+        }
+
+        // Verify bounded 512 KB chunk fetch via Rust reqwest client succeeds
+        let chunk = engine
+            .fetch_stream_chunk(stream.url.clone(), stream.user_agent.clone(), 0, 524_287)
+            .unwrap();
+        println!("Rust fetch_stream_chunk(0..=524287) bytes={}", chunk.len());
+        assert_eq!(chunk.len(), 524_288);
+
+        // Verify previously failing track wLY2wTVPGqQ mid-song seek succeeds via IOS_PRODUCER
+        let seek_stream = engine.get_stream_info("wLY2wTVPGqQ".into()).unwrap();
+        println!(
+            "Seek test wLY2wTVPGqQ client={} mime={} len={:?}",
+            seek_stream.client_used, seek_stream.mime_type, seek_stream.content_length
+        );
+        let mid_chunk = engine
+            .fetch_stream_chunk(
+                seek_stream.url.clone(),
+                seek_stream.user_agent.clone(),
+                2_500_000,
+                3_024_287,
+            )
+            .unwrap();
+        println!(
+            "wLY2wTVPGqQ mid-song seek(2500000..=3024287) bytes={}",
+            mid_chunk.len()
+        );
+        assert_eq!(mid_chunk.len(), 524_288);
+    }
+}

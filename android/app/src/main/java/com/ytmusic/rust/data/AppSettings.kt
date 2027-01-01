@@ -1,0 +1,517 @@
+package com.ytmusic.rust.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import uniffi.ytmusic_core.LyricsQueryOptions
+
+enum class CoverStyle(val label: String) {
+    APPLE_FULL_BLEED("Portada completa"),
+    CLASSIC_SQUARE("Cuadrada clásica")
+}
+
+enum class VisualStyle(val label: String) {
+    LIQUID_GLASS("Liquid Glass"),
+    MATERIAL_YOU("Material You"),
+    ORIGINAL("Original")
+}
+
+enum class AppBackgroundTheme(
+    val label: String,
+    val backgroundHex: Long,
+    val surfaceHex: Long,
+    val surfaceVariantHex: Long,
+    val navBarHex: Long,
+    val dividerHex: Long
+) {
+    AMOLED("Negro AMOLED", 0xFF030303, 0xFF121212, 0xFF212121, 0xFF0F0F0F, 0xFF2A2A2A),
+    CHARCOAL("Gris Carbón", 0xFF121316, 0xFF1C1E22, 0xFF2A2D34, 0xFF16181C, 0xFF32363E),
+    SLATE("Gris Pizarra", 0xFF181B20, 0xFF22262D, 0xFF303640, 0xFF1C2026, 0xFF3A414D),
+    MIDNIGHT("Azul Medianoche", 0xFF0B101B, 0xFF141B2B, 0xFF212B42, 0xFF0E1422, 0xFF2A3650),
+    PURPLE("Púrpura Nocturno", 0xFF110B1A, 0xFF1C1329, 0xFF2A1E3D, 0xFF150E20, 0xFF35264B),
+    FOREST("Verde Bosque", 0xFF0A1410, 0xFF13221C, 0xFF1F332B, 0xFF0E1A15, 0xFF294137),
+    BURGUNDY("Borgoña Oscuro", 0xFF160B0E, 0xFF241318, 0xFF351D24, 0xFF1B0E12, 0xFF42252E)
+}
+
+enum class AppAccentColor(val label: String, val colorHex: Long) {
+    RUST_RED("Rojo Rust", 0xFFFF0033),
+    CORAL("Naranja Coral", 0xFFFF5722),
+    BLUE("Azul Eléctrico", 0xFF2979FF),
+    CYAN("Cian", 0xFF00D4E6),
+    EMERALD("Esmeralda", 0xFF00D66F),
+    VIOLET("Violeta", 0xFF9C4DFF),
+    PINK("Rosa", 0xFFFF2E93),
+    AMBER("Ámbar", 0xFFFFB300)
+}
+
+enum class HomeShelfStyle(val label: String) {
+    GRID_CARDS("Cuadros"),
+    LIST_4_ROWS("Lista de 4")
+}
+
+val DEFAULT_KNOWN_HOME_SHELVES: List<String> = listOf(
+    "Volver a escuchar",
+    "Favoritos olvidados",
+    "Me gusta y sugerencias",
+    "Mixes de canciones",
+    "Covers y remixes",
+    "Videos musicales para ti",
+    "Clásicos inolvidables",
+    "Tendencias",
+    "Álbumes y singles nuevos"
+)
+
+enum class MiniPlayerButton(val label: String) {
+    PREVIOUS("Anterior"),
+    LIKE("Me gusta"),
+    PLAY_PAUSE("Play / Pausa"),
+    NEXT("Siguiente"),
+    LYRICS("Letra"),
+    QUEUE("Cola")
+}
+
+enum class QueueSwipeAction(val label: String) {
+    REMOVE("Quitar de la cola"),
+    PLAY_NEXT("Reproducir a continuación"),
+    TOGGLE_LIKE("Me gusta"),
+    NONE("Desactivado")
+}
+
+val DEFAULT_MINI_PLAYER_BUTTONS: List<MiniPlayerButton> = listOf(
+    MiniPlayerButton.PLAY_PAUSE,
+    MiniPlayerButton.NEXT
+)
+
+val CACHE_SIZE_OPTIONS_MB: List<Int> = listOf(150, 300, 500, 1024, 2048)
+
+fun formatCacheSizeMb(mb: Int): String = if (mb >= 1024) "${mb / 1024} GB" else "$mb MB"
+
+enum class LyricsFontSize(val label: String, val normalSp: Float, val activeSp: Float, val lineHeightSp: Float) {
+    SMALL("Pequeña", 16f, 20f, 25f),
+    MEDIUM("Normal", 19f, 24f, 30f),
+    LARGE("Grande", 22f, 28f, 35f)
+}
+
+data class LyricsProviderMeta(
+    val id: String,
+    val displayName: String,
+    val description: String,
+    val requiresConfig: Boolean = false
+)
+
+val ALL_LYRICS_PROVIDERS: List<LyricsProviderMeta> = listOf(
+    LyricsProviderMeta(
+        id = "paxsenix_apple",
+        displayName = "PaxSenix • Apple Music",
+        description = "Sílabas sincronizadas tipo karaoke (público)"
+    ),
+    LyricsProviderMeta(
+        id = "lrcred",
+        displayName = "LRC.red • BetterLyrics",
+        description = "TTML/LRC mediante ISRC de Deezer (público)"
+    ),
+    LyricsProviderMeta(
+        id = "lrclib",
+        displayName = "LRCLIB",
+        description = "Letras sincronizadas y planas (público)"
+    ),
+    LyricsProviderMeta(
+        id = "kugou",
+        displayName = "KuGou Music",
+        description = "Catálogo internacional y asiático (público)"
+    ),
+    LyricsProviderMeta(
+        id = "netease",
+        displayName = "NetEase 163",
+        description = "Karaoke YRC palabra por palabra o LRC (público)"
+    ),
+    LyricsProviderMeta(
+        id = "ytmusic",
+        displayName = "YouTube Music",
+        description = "Letra oficial sin sincronizar (público)"
+    ),
+    LyricsProviderMeta(
+        id = "betterlyrics_api",
+        displayName = "BetterLyrics API",
+        description = "Requiere URL propia o clave X-API-Key",
+        requiresConfig = true
+    ),
+    LyricsProviderMeta(
+        id = "simpmusic",
+        displayName = "SimpMusic",
+        description = "Requiere URL de instancia auto-hospedada",
+        requiresConfig = true
+    ),
+    LyricsProviderMeta(
+        id = "paxsenix_ext",
+        displayName = "PaxSenix • Spotify / Musixmatch",
+        description = "Requiere API key Bearer de PaxSenix",
+        requiresConfig = true
+    )
+)
+
+val DEFAULT_PROVIDER_ORDER: List<String> = ALL_LYRICS_PROVIDERS.map { it.id }
+val DEFAULT_ENABLED_PROVIDERS: Set<String> = ALL_LYRICS_PROVIDERS
+    .filterNot { it.requiresConfig }
+    .map { it.id }
+    .toSet()
+
+data class PlayerSettings(
+    val visualStyle: VisualStyle = VisualStyle.LIQUID_GLASS,
+    val materialYouGlobal: Boolean = true,
+    val liquidGlassCoverAccent: Boolean = false,
+    val backgroundTheme: AppBackgroundTheme = AppBackgroundTheme.AMOLED,
+    val accentColor: AppAccentColor = AppAccentColor.RUST_RED,
+    val backdropBlurPercent: Float = 75f,
+    val liquidGlassBlurDp: Float = 18f,
+    val liquidGlassTransparency: Float = 0.65f,
+    val coverStyle: CoverStyle = CoverStyle.APPLE_FULL_BLEED,
+    val coverHeightFraction: Float = 0.57f,
+    val coverFadeIntensity: Float = 0.30f,
+    val miniPlayerButtons: List<MiniPlayerButton> = DEFAULT_MINI_PLAYER_BUTTONS,
+    val showVolumeSlider: Boolean = true,
+    val showQualityBadge: Boolean = true,
+    val dynamicSearchPlaceholder: Boolean = true,
+    val recentSearchesLimit: Int = 5,
+    val tabTransitionMs: Int = 220,
+    val autoplayEnabled: Boolean = true,
+    val queueSwipeLeftAction: QueueSwipeAction = QueueSwipeAction.REMOVE,
+    val queueSwipeRightAction: QueueSwipeAction = QueueSwipeAction.PLAY_NEXT,
+    val homeShelfStyles: Map<String, HomeShelfStyle> = emptyMap(),
+    val knownHomeShelves: List<String> = DEFAULT_KNOWN_HOME_SHELVES,
+    val preloadCount: Int = 2,
+    val preloadLyrics: Boolean = true,
+    val maxCacheMb: Int = 150,
+    val wordByWordKaraoke: Boolean = true,
+    val lyricsFontSize: LyricsFontSize = LyricsFontSize.MEDIUM,
+    val preferredLyricsProvider: String? = null,
+    val providerOrder: List<String> = DEFAULT_PROVIDER_ORDER,
+    val enabledProviders: Set<String> = DEFAULT_ENABLED_PROVIDERS,
+    val paxsenixApiKey: String = "",
+    val betterLyricsApiUrl: String = "",
+    val betterLyricsApiKey: String = "",
+    val simpMusicApiUrl: String = ""
+) {
+    val liquidGlassEnabled: Boolean
+        get() = visualStyle == VisualStyle.LIQUID_GLASS
+
+    fun toLyricsQueryOptions(overrideProvider: String? = null): LyricsQueryOptions {
+        val forced = overrideProvider ?: preferredLyricsProvider
+        val providers = if (!forced.isNullOrBlank()) {
+            listOf(forced)
+        } else {
+            val active = providerOrder.filter { it in enabledProviders }
+            active.ifEmpty { DEFAULT_ENABLED_PROVIDERS.toList() }
+        }
+        return LyricsQueryOptions(
+            enabledProviders = providers,
+            paxsenixApiKey = paxsenixApiKey.trim().ifEmpty { null },
+            betterlyricsApiUrl = betterLyricsApiUrl.trim().ifEmpty { null },
+            betterlyricsApiKey = betterLyricsApiKey.trim().ifEmpty { null },
+            simpmusicApiUrl = simpMusicApiUrl.trim().ifEmpty { null }
+        )
+    }
+}
+
+object AppSettingsStore {
+    private const val PREFS_NAME = "ytmusic_settings"
+
+    private const val KEY_LIQUID_GLASS = "liquid_glass_enabled"
+    private const val KEY_VISUAL_STYLE = "visual_style"
+    private const val KEY_MATERIAL_YOU_GLOBAL = "material_you_global"
+    private const val KEY_GLASS_COVER_ACCENT = "liquid_glass_cover_accent"
+    private const val KEY_BG_THEME = "app_background_theme"
+    private const val KEY_ACCENT_COLOR = "app_accent_color"
+    private const val KEY_HOME_SHELF_STYLES = "home_shelf_styles"
+    private const val KEY_KNOWN_HOME_SHELVES = "known_home_shelves"
+    private const val KEY_BACKDROP_BLUR = "backdrop_blur_percent"
+    private const val KEY_BLUR_DP = "liquid_glass_blur_v3_dp"
+    private const val KEY_GLASS_TRANSPARENCY = "liquid_glass_transparency"
+    private const val KEY_COVER_STYLE = "cover_style"
+    private const val KEY_COVER_HEIGHT = "cover_height_fraction"
+    private const val KEY_COVER_FADE = "cover_fade_intensity_v2"
+    private const val KEY_MINI_BUTTONS = "mini_player_buttons"
+    private const val KEY_SHOW_VOLUME = "show_volume_slider"
+    private const val KEY_SHOW_QUALITY = "show_quality_badge"
+    private const val KEY_DYNAMIC_PLACEHOLDER = "dynamic_search_placeholder"
+    private const val KEY_RECENT_SEARCHES_LIMIT = "recent_searches_limit"
+    private const val KEY_TAB_TRANSITION_MS = "tab_transition_ms"
+    private const val KEY_AUTOPLAY = "autoplay_enabled"
+    private const val KEY_QUEUE_SWIPE_LEFT = "queue_swipe_left"
+    private const val KEY_QUEUE_SWIPE_RIGHT = "queue_swipe_right"
+    private const val KEY_PRELOAD_COUNT = "preload_count"
+    private const val KEY_PRELOAD_LYRICS = "preload_lyrics"
+    private const val KEY_MAX_CACHE_MB = "max_cache_mb"
+    private const val KEY_WORD_KARAOKE = "word_by_word_karaoke"
+    private const val KEY_LYRICS_FONT = "lyrics_font_size"
+    private const val KEY_PREFERRED_PROVIDER = "preferred_lyrics_provider"
+    private const val KEY_PROVIDER_ORDER = "provider_order"
+    private const val KEY_ENABLED_PROVIDERS = "enabled_providers"
+    private const val KEY_PAXSENIX_KEY = "paxsenix_api_key"
+    private const val KEY_BL_URL = "betterlyrics_api_url"
+    private const val KEY_BL_KEY = "betterlyrics_api_key"
+    private const val KEY_SM_URL = "simpmusic_api_url"
+
+    private var prefs: SharedPreferences? = null
+    private val _state = MutableStateFlow(PlayerSettings())
+    val state: StateFlow<PlayerSettings> = _state.asStateFlow()
+
+    val current: PlayerSettings
+        get() = _state.value
+
+    fun init(context: Context) {
+        if (prefs != null) return
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = sp
+        _state.value = load(sp)
+    }
+
+    private fun load(sp: SharedPreferences): PlayerSettings {
+        val knownIds = DEFAULT_PROVIDER_ORDER.toSet()
+        val savedOrder = sp.getString(KEY_PROVIDER_ORDER, null)
+            ?.split(",")
+            ?.filter { it in knownIds }
+            ?.distinct()
+            .orEmpty()
+        val mergedOrder = (savedOrder + DEFAULT_PROVIDER_ORDER.filterNot { it in savedOrder })
+
+        val savedEnabled = sp.getStringSet(KEY_ENABLED_PROVIDERS, null)
+            ?.filter { it in knownIds }
+            ?.toSet()
+            ?: DEFAULT_ENABLED_PROVIDERS
+
+        val coverStyle = sp.getString(KEY_COVER_STYLE, null)
+            ?.let { name -> CoverStyle.entries.firstOrNull { it.name == name } }
+            ?: CoverStyle.APPLE_FULL_BLEED
+
+        val miniButtons = sp.getString(KEY_MINI_BUTTONS, null)
+            ?.split(",")
+            ?.mapNotNull { name -> MiniPlayerButton.entries.firstOrNull { it.name == name } }
+            ?.distinct()
+            ?.take(3)
+            ?.takeIf { it.isNotEmpty() }
+            ?: DEFAULT_MINI_PLAYER_BUTTONS
+
+        val fontSize = sp.getString(KEY_LYRICS_FONT, null)
+            ?.let { name -> LyricsFontSize.entries.firstOrNull { it.name == name } }
+            ?: LyricsFontSize.MEDIUM
+
+        val swipeLeft = sp.getString(KEY_QUEUE_SWIPE_LEFT, null)
+            ?.let { name -> QueueSwipeAction.entries.firstOrNull { it.name == name } }
+            ?: QueueSwipeAction.REMOVE
+
+        val swipeRight = sp.getString(KEY_QUEUE_SWIPE_RIGHT, null)
+            ?.let { name -> QueueSwipeAction.entries.firstOrNull { it.name == name } }
+            ?: QueueSwipeAction.PLAY_NEXT
+
+        val visualStyle = sp.getString(KEY_VISUAL_STYLE, null)
+            ?.let { name -> VisualStyle.entries.firstOrNull { it.name == name } }
+            ?: if (sp.getBoolean(KEY_LIQUID_GLASS, true)) VisualStyle.LIQUID_GLASS else VisualStyle.ORIGINAL
+
+        val bgTheme = sp.getString(KEY_BG_THEME, null)
+            ?.let { name -> AppBackgroundTheme.entries.firstOrNull { it.name == name } }
+            ?: AppBackgroundTheme.AMOLED
+
+        val accentColor = sp.getString(KEY_ACCENT_COLOR, null)
+            ?.let { name -> AppAccentColor.entries.firstOrNull { it.name == name } }
+            ?: AppAccentColor.RUST_RED
+
+        val shelfStylesMap = mutableMapOf<String, HomeShelfStyle>()
+        sp.getString(KEY_HOME_SHELF_STYLES, null)
+            ?.split("\n")
+            ?.forEach { line ->
+                val idx = line.indexOf('=')
+                if (idx > 0) {
+                    val k = line.substring(0, idx)
+                    val v = line.substring(idx + 1)
+                    HomeShelfStyle.entries.firstOrNull { it.name == v }?.let { shelfStylesMap[k] = it }
+                }
+            }
+
+        val savedKnownShelves = sp.getString(KEY_KNOWN_HOME_SHELVES, null)
+            ?.split("\n")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        val mergedKnown = LinkedHashMap<String, String>()
+        for (t in DEFAULT_KNOWN_HOME_SHELVES) mergedKnown[normalizeShelfKey(t)] = t
+        for (t in savedKnownShelves) mergedKnown.putIfAbsent(normalizeShelfKey(t), t)
+
+        return PlayerSettings(
+            visualStyle = visualStyle,
+            materialYouGlobal = sp.getBoolean(KEY_MATERIAL_YOU_GLOBAL, true),
+            liquidGlassCoverAccent = sp.getBoolean(KEY_GLASS_COVER_ACCENT, false),
+            backgroundTheme = bgTheme,
+            accentColor = accentColor,
+            backdropBlurPercent = sp.getFloat(KEY_BACKDROP_BLUR, 75f).coerceIn(0f, 100f),
+            liquidGlassBlurDp = sp.getFloat(KEY_BLUR_DP, 18f).coerceIn(0f, 32f),
+            liquidGlassTransparency = sp.getFloat(KEY_GLASS_TRANSPARENCY, 0.65f).coerceIn(0.10f, 0.95f),
+            coverStyle = coverStyle,
+            coverHeightFraction = sp.getFloat(KEY_COVER_HEIGHT, 0.57f).coerceIn(0.45f, 0.68f),
+            coverFadeIntensity = sp.getFloat(KEY_COVER_FADE, 0.30f).coerceIn(0f, 1f),
+            miniPlayerButtons = miniButtons,
+            showVolumeSlider = sp.getBoolean(KEY_SHOW_VOLUME, true),
+            showQualityBadge = sp.getBoolean(KEY_SHOW_QUALITY, true),
+            dynamicSearchPlaceholder = sp.getBoolean(KEY_DYNAMIC_PLACEHOLDER, true),
+            recentSearchesLimit = sp.getInt(KEY_RECENT_SEARCHES_LIMIT, 5).coerceIn(2, 15),
+            tabTransitionMs = sp.getInt(KEY_TAB_TRANSITION_MS, 220).coerceIn(0, 600),
+            autoplayEnabled = sp.getBoolean(KEY_AUTOPLAY, true),
+            queueSwipeLeftAction = swipeLeft,
+            queueSwipeRightAction = swipeRight,
+            homeShelfStyles = shelfStylesMap,
+            knownHomeShelves = mergedKnown.values.toList(),
+            preloadCount = sp.getInt(KEY_PRELOAD_COUNT, 2).coerceIn(0, 5),
+            preloadLyrics = sp.getBoolean(KEY_PRELOAD_LYRICS, true),
+            maxCacheMb = sp.getInt(KEY_MAX_CACHE_MB, 150).coerceIn(150, 2048),
+            wordByWordKaraoke = sp.getBoolean(KEY_WORD_KARAOKE, true),
+            lyricsFontSize = fontSize,
+            preferredLyricsProvider = sp.getString(KEY_PREFERRED_PROVIDER, null)?.takeIf { it.isNotBlank() },
+            providerOrder = mergedOrder,
+            enabledProviders = savedEnabled,
+            paxsenixApiKey = sp.getString(KEY_PAXSENIX_KEY, "") ?: "",
+            betterLyricsApiUrl = sp.getString(KEY_BL_URL, "") ?: "",
+            betterLyricsApiKey = sp.getString(KEY_BL_KEY, "") ?: "",
+            simpMusicApiUrl = sp.getString(KEY_SM_URL, "") ?: ""
+        )
+    }
+
+    fun update(transform: (PlayerSettings) -> PlayerSettings) {
+        val next = transform(_state.value)
+        _state.update { next }
+        prefs?.edit()?.apply {
+            putBoolean(KEY_LIQUID_GLASS, next.liquidGlassEnabled)
+            putString(KEY_VISUAL_STYLE, next.visualStyle.name)
+            putBoolean(KEY_MATERIAL_YOU_GLOBAL, next.materialYouGlobal)
+            putBoolean(KEY_GLASS_COVER_ACCENT, next.liquidGlassCoverAccent)
+            putString(KEY_BG_THEME, next.backgroundTheme.name)
+            putString(KEY_ACCENT_COLOR, next.accentColor.name)
+            putString(KEY_HOME_SHELF_STYLES, next.homeShelfStyles.entries.joinToString("\n") { "${it.key}=${it.value.name}" })
+            putString(KEY_KNOWN_HOME_SHELVES, next.knownHomeShelves.joinToString("\n"))
+            putFloat(KEY_BACKDROP_BLUR, next.backdropBlurPercent)
+            putFloat(KEY_BLUR_DP, next.liquidGlassBlurDp)
+            putFloat(KEY_GLASS_TRANSPARENCY, next.liquidGlassTransparency)
+            putString(KEY_COVER_STYLE, next.coverStyle.name)
+            putFloat(KEY_COVER_HEIGHT, next.coverHeightFraction)
+            putFloat(KEY_COVER_FADE, next.coverFadeIntensity)
+            putString(KEY_MINI_BUTTONS, next.miniPlayerButtons.joinToString(",") { it.name })
+            putBoolean(KEY_SHOW_VOLUME, next.showVolumeSlider)
+            putBoolean(KEY_SHOW_QUALITY, next.showQualityBadge)
+            putBoolean(KEY_DYNAMIC_PLACEHOLDER, next.dynamicSearchPlaceholder)
+            putInt(KEY_RECENT_SEARCHES_LIMIT, next.recentSearchesLimit)
+            putInt(KEY_TAB_TRANSITION_MS, next.tabTransitionMs)
+            putBoolean(KEY_AUTOPLAY, next.autoplayEnabled)
+            putString(KEY_QUEUE_SWIPE_LEFT, next.queueSwipeLeftAction.name)
+            putString(KEY_QUEUE_SWIPE_RIGHT, next.queueSwipeRightAction.name)
+            putInt(KEY_PRELOAD_COUNT, next.preloadCount)
+            putBoolean(KEY_PRELOAD_LYRICS, next.preloadLyrics)
+            putInt(KEY_MAX_CACHE_MB, next.maxCacheMb)
+            putBoolean(KEY_WORD_KARAOKE, next.wordByWordKaraoke)
+            putString(KEY_LYRICS_FONT, next.lyricsFontSize.name)
+            putString(KEY_PREFERRED_PROVIDER, next.preferredLyricsProvider ?: "")
+            putString(KEY_PROVIDER_ORDER, next.providerOrder.joinToString(","))
+            putStringSet(KEY_ENABLED_PROVIDERS, next.enabledProviders)
+            putString(KEY_PAXSENIX_KEY, next.paxsenixApiKey)
+            putString(KEY_BL_URL, next.betterLyricsApiUrl)
+            putString(KEY_BL_KEY, next.betterLyricsApiKey)
+            putString(KEY_SM_URL, next.simpMusicApiUrl)
+            apply()
+        }
+    }
+
+    fun toggleProvider(id: String, enabled: Boolean) {
+        update { s ->
+            val set = s.enabledProviders.toMutableSet()
+            if (enabled) set.add(id) else set.remove(id)
+            s.copy(enabledProviders = set)
+        }
+    }
+
+    fun moveProvider(id: String, delta: Int) {
+        update { s ->
+            val list = s.providerOrder.toMutableList()
+            val idx = list.indexOf(id)
+            if (idx == -1) return@update s
+            val target = (idx + delta).coerceIn(0, list.lastIndex)
+            if (target == idx) return@update s
+            val item = list.removeAt(idx)
+            list.add(target, item)
+            s.copy(providerOrder = list)
+        }
+    }
+
+    fun addMiniPlayerButton(button: MiniPlayerButton): String? {
+        val cur = _state.value.miniPlayerButtons
+        if (button in cur) return null
+        if (cur.size >= 3) {
+            return "Máximo 3 botones. Quita uno primero."
+        }
+        update { s -> s.copy(miniPlayerButtons = s.miniPlayerButtons + button) }
+        return null
+    }
+
+    fun removeMiniPlayerButton(button: MiniPlayerButton): String? {
+        val cur = _state.value.miniPlayerButtons
+        if (button !in cur) return null
+        if (cur.size <= 1) {
+            return "Debe haber al menos 1 botón"
+        }
+        update { s -> s.copy(miniPlayerButtons = s.miniPlayerButtons.filterNot { it == button }) }
+        return null
+    }
+
+    fun moveMiniPlayerButton(button: MiniPlayerButton, delta: Int) {
+        update { s ->
+            val list = s.miniPlayerButtons.toMutableList()
+            val idx = list.indexOf(button)
+            if (idx == -1) return@update s
+            val target = (idx + delta).coerceIn(0, list.lastIndex)
+            if (target == idx) return@update s
+            val item = list.removeAt(idx)
+            list.add(target, item)
+            s.copy(miniPlayerButtons = list)
+        }
+    }
+
+    fun normalizeShelfKey(title: String): String = title.trim().lowercase()
+
+    fun resolveHomeShelfStyle(title: String, defaultIsList: Boolean): HomeShelfStyle {
+        val key = normalizeShelfKey(title)
+        _state.value.homeShelfStyles[key]?.let { return it }
+        return if (defaultIsList) HomeShelfStyle.LIST_4_ROWS else HomeShelfStyle.GRID_CARDS
+    }
+
+    fun setHomeShelfStyle(title: String, style: HomeShelfStyle) {
+        val key = normalizeShelfKey(title)
+        if (key.isEmpty()) return
+        update { s ->
+            val updated = s.homeShelfStyles.toMutableMap()
+            updated[key] = style
+            s.copy(homeShelfStyles = updated)
+        }
+    }
+
+    fun resetHomeShelfStyles() {
+        update { s -> s.copy(homeShelfStyles = emptyMap()) }
+    }
+
+    fun registerKnownHomeShelves(titles: List<String>) {
+        if (titles.isEmpty()) return
+        val cur = _state.value.knownHomeShelves
+        val existingKeys = cur.mapTo(HashSet()) { normalizeShelfKey(it) }
+        val toAdd = mutableListOf<String>()
+        for (raw in titles) {
+            val clean = raw.trim()
+            if (clean.isEmpty()) continue
+            val k = normalizeShelfKey(clean)
+            if (existingKeys.add(k)) {
+                toAdd.add(clean)
+            }
+        }
+        if (toAdd.isNotEmpty()) {
+            update { s -> s.copy(knownHomeShelves = s.knownHomeShelves + toAdd) }
+        }
+    }
+}

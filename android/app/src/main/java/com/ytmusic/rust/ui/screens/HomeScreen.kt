@@ -1,0 +1,616 @@
+package com.ytmusic.rust.ui.screens
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.ytmusic.rust.data.AppScreenCache
+import com.ytmusic.rust.data.AppSettingsStore
+import com.ytmusic.rust.data.HomeShelfStyle
+import com.ytmusic.rust.data.PlayerSettings
+import com.ytmusic.rust.ui.components.AdaptiveFilterChip
+import com.ytmusic.rust.ui.components.CarouselCardItem
+import com.ytmusic.rust.ui.components.CenteredLoading
+import com.ytmusic.rust.ui.components.ErrorStateBox
+import com.ytmusic.rust.ui.components.HorizontalFourRowShelf
+import com.ytmusic.rust.ui.components.toTrack
+import com.ytmusic.rust.ui.theme.YtBlack
+import com.ytmusic.rust.ui.theme.YtRed
+import com.ytmusic.rust.ui.theme.YtSurfaceVariant
+import com.ytmusic.rust.ui.theme.YtTextPrimary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.ytmusic_core.AccountInfo
+import uniffi.ytmusic_core.BrowseCard
+import uniffi.ytmusic_core.ItemKind
+import uniffi.ytmusic_core.Shelf
+import uniffi.ytmusic_core.Track
+import uniffi.ytmusic_core.YtMusicEngine
+
+private val HOME_SUB_TABS = listOf("Para ti", "Mixes", "Vídeos", "Explorar")
+private const val MIX_SHELF_TITLE = "Me gusta y sugerencias"
+
+private fun Track.toBrowseCard(): BrowseCard = BrowseCard(
+    kind = ItemKind.SONG,
+    title = title,
+    subtitle = if (durationText.isNullOrBlank()) artistDisplay else "$artistDisplay • $durationText",
+    videoId = videoId,
+    browseId = null,
+    playlistId = null,
+    thumbnailUrl = thumbnailUrl,
+    durationText = durationText,
+    artistBrowseId = artists.firstOrNull()?.browseId
+)
+
+private fun shelfPriorityForYou(title: String): Int {
+    val l = title.lowercase()
+    return when {
+        l.contains("volver a escuchar") || l.contains("listen again") -> 0
+        l.contains("favoritos olvidados") || l.contains("forgotten") -> 1
+        l == MIX_SHELF_TITLE.lowercase() -> 2
+        else -> 3
+    }
+}
+
+private fun isVideoShelf(s: Shelf): Boolean {
+    val l = s.title.lowercase()
+    if (l.contains("vídeo") || l.contains("video") || l.contains("en vivo") ||
+        l.contains("live") || l.contains("presentacion") || l.contains("actuacion")
+    ) return true
+    if (s.items.isNotEmpty() && s.items.count { it.kind == ItemKind.VIDEO } * 2 >= s.items.size) return true
+    return false
+}
+
+private fun isExploreShelf(s: Shelf): Boolean {
+    val l = s.title.lowercase()
+    return l.contains("tendencia") || l.contains("lanzamiento") || l.contains("nuevo") ||
+        l.contains("chart") || l.contains("top")
+}
+
+private fun isMixShelf(s: Shelf): Boolean {
+    val l = s.title.lowercase()
+    return l.contains("mix") || l.contains("cover") || l.contains("remix") ||
+        l.contains("clásico") || l.contains("clasico") || l.contains("esencial") ||
+        l.contains("lista") || l.contains("playlist") || l.contains("hit") ||
+        l.contains("amor") || l.contains("alegre") || l.contains("tropical") ||
+        l.contains("año nuevo") || l.contains("ánimo") || l.contains("animo") ||
+        l.contains("archivo") || l.contains("temát") || l.contains("temat")
+}
+
+private fun deduplicateShelves(raw: List<Shelf>): List<Shelf> {
+    val seen = HashSet<String>()
+    val out = ArrayList<Shelf>(raw.size)
+    for (s in raw) {
+        if (s.items.isEmpty()) continue
+        val key = s.title.trim().lowercase()
+        if (key.isEmpty() || seen.add(key)) {
+            out.add(s)
+        }
+    }
+    return out
+}
+
+private fun classifyHomeTabShelves(
+    tab: Int,
+    homeShelves: List<Shelf>,
+    exploreShelves: List<Shelf>,
+    mixShelf: Shelf?
+): List<Shelf> {
+    return when (tab) {
+        0 -> { // Para ti
+            val list = mutableListOf<Shelf>()
+            if (mixShelf != null && mixShelf.items.isNotEmpty()) list.add(mixShelf)
+            val candidates = homeShelves.filter { s ->
+                val p = shelfPriorityForYou(s.title)
+                p < 2 || (!isVideoShelf(s) && !isMixShelf(s) && !isExploreShelf(s))
+            }
+            val merged = deduplicateShelves(candidates + list)
+            val sorted = merged.sortedBy { shelfPriorityForYou(it.title) }
+            if (sorted.size <= 1 && homeShelves.isNotEmpty()) {
+                deduplicateShelves(homeShelves + list).sortedBy { shelfPriorityForYou(it.title) }
+            } else {
+                sorted
+            }
+        }
+        1 -> { // Mixes
+            val mixes = homeShelves.filter { isMixShelf(it) && shelfPriorityForYou(it.title) >= 3 }
+            deduplicateShelves(mixes.ifEmpty { homeShelves.filter { !it.isList } })
+        }
+        2 -> { // Vídeos
+            deduplicateShelves((homeShelves + exploreShelves).filter { isVideoShelf(it) })
+        }
+        else -> { // Explorar
+            val expFromHome = homeShelves.filter { isExploreShelf(it) && !isVideoShelf(it) }
+            val expClean = exploreShelves.filter { !isVideoShelf(it) }
+            deduplicateShelves(expClean + expFromHome).ifEmpty { deduplicateShelves(exploreShelves) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(
+    engine: YtMusicEngine,
+    settings: PlayerSettings,
+    accountInfo: AccountInfo,
+    authVersion: Int,
+    currentVideoId: String?,
+    retapTick: Int = 0,
+    onOpenAccount: () -> Unit,
+    onPlayTrack: (Track) -> Unit,
+    onPlayNext: (Track) -> Unit,
+    onAddToQueue: (Track) -> Unit,
+    onToggleLike: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
+    onOpenAlbum: (String) -> Unit,
+    onOpenArtist: (String) -> Unit,
+    onOpenPlaylist: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var selectedTab by remember { mutableIntStateOf(AppScreenCache.homeSelectedTab.coerceIn(0, HOME_SUB_TABS.lastIndex)) }
+    var homeShelves by remember {
+        mutableStateOf(
+            if (AppScreenCache.homeLoadedAuthVersion == authVersion) AppScreenCache.homeShelves.orEmpty()
+            else emptyList()
+        )
+    }
+    var exploreShelves by remember {
+        mutableStateOf(
+            if (AppScreenCache.homeLoadedAuthVersion == authVersion) AppScreenCache.exploreShelves.orEmpty()
+            else emptyList()
+        )
+    }
+    var mixShelf by remember {
+        mutableStateOf(
+            if (AppScreenCache.homeLoadedAuthVersion == authVersion) AppScreenCache.homeMixShelf
+            else null
+        )
+    }
+    var isLoading by remember { mutableStateOf(homeShelves.isEmpty() && exploreShelves.isEmpty()) }
+    var isRefreshing by remember { mutableStateOf(false) }
+    var isLoadingMore by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    val pullState = rememberPullToRefreshState()
+
+    val tabListStates = remember { List(HOME_SUB_TABS.size) { androidx.compose.foundation.lazy.LazyListState() } }
+
+    fun loadAll(isPullRefresh: Boolean = false) {
+        scope.launch {
+            if (isPullRefresh) isRefreshing = true else isLoading = true
+            errorMsg = null
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val firstHome = engine.getHome()
+                    val collectedHome = firstHome.shelves.toMutableList()
+                    var nextTok = firstHome.continuation
+                    // Chain up to 3 continuation pages so Home starts rich (~10-14 shelves)
+                    var pages = 0
+                    while (!nextTok.isNullOrBlank() && pages < 3) {
+                        val cont = runCatching { engine.getHomeContinuation(nextTok!!) }.getOrNull() ?: break
+                        collectedHome.addAll(cont.shelves)
+                        nextTok = cont.continuation
+                        pages++
+                    }
+                    val dedupHome = deduplicateShelves(collectedHome)
+                    val exp = runCatching { engine.getExplore().shelves }.getOrDefault(emptyList())
+                    val dedupExp = deduplicateShelves(exp)
+
+                    // Build synthetic "Me gusta y sugerencias" interleaved shelf
+                    val liked = AppScreenCache.libraryLiked
+                        ?: runCatching { engine.getLikedTracks() }.getOrDefault(emptyList())
+                    val hist = runCatching { engine.getPlayHistory(15u) }.getOrDefault(emptyList())
+                    val userPool = (liked.shuffled().take(12) + hist.shuffled().take(8))
+                        .distinctBy { it.videoId }
+                        .map { it.toBrowseCard() }
+
+                    val homeSongs = dedupHome
+                        .flatMap { it.items }
+                        .filter { (it.kind == ItemKind.SONG || it.kind == ItemKind.VIDEO) && !it.videoId.isNullOrBlank() }
+                        .distinctBy { it.videoId }
+                        .shuffled()
+                        .toMutableList()
+
+                    if (homeSongs.size < 6) {
+                        val seedId = userPool.firstOrNull()?.videoId
+                            ?: dedupHome.flatMap { it.items }.firstOrNull { !it.videoId.isNullOrBlank() }?.videoId
+                        if (!seedId.isNullOrBlank()) {
+                            val radioCards = runCatching { engine.getRadioQueue(seedId) }
+                                .getOrDefault(emptyList())
+                                .map { it.toBrowseCard() }
+                            homeSongs.addAll(radioCards)
+                        }
+                    }
+                    val suggestionPool = homeSongs
+                        .distinctBy { it.videoId }
+                        .filter { cand -> userPool.none { it.videoId == cand.videoId } }
+
+                    val mixed = mutableListOf<BrowseCard>()
+                    val maxLen = maxOf(userPool.size, suggestionPool.size)
+                    var i = 0
+                    while (i < maxLen && mixed.size < 20) {
+                        userPool.getOrNull(i)?.let { mixed.add(it) }
+                        if (mixed.size < 20) suggestionPool.getOrNull(i)?.let { mixed.add(it) }
+                        i++
+                    }
+                    val builtMix = if (mixed.isNotEmpty()) {
+                        Shelf(title = MIX_SHELF_TITLE, items = mixed, isList = true)
+                    } else null
+
+                    Triple(Triple(dedupHome, nextTok, dedupExp), builtMix, Unit)
+                }
+            }
+            res.onSuccess { (triple, builtMix, _) ->
+                val (dedupHome, nextTok, dedupExp) = triple
+                AppScreenCache.homeShelves = dedupHome
+                AppScreenCache.homeContinuation = nextTok
+                AppScreenCache.exploreShelves = dedupExp
+                AppScreenCache.homeMixShelf = builtMix
+                AppScreenCache.homeLoadedAuthVersion = authVersion
+                homeShelves = dedupHome
+                exploreShelves = dedupExp
+                mixShelf = builtMix
+                val allTitles = buildList {
+                    builtMix?.title?.let(::add)
+                    dedupHome.forEach { if (it.title.isNotBlank()) add(it.title) }
+                    dedupExp.forEach { if (it.title.isNotBlank()) add(it.title) }
+                }
+                AppSettingsStore.registerKnownHomeShelves(allTitles)
+                isLoading = false
+                isRefreshing = false
+            }.onFailure { err ->
+                errorMsg = err.message ?: "No se pudo cargar el contenido"
+                isLoading = false
+                isRefreshing = false
+            }
+        }
+    }
+
+    fun loadMoreHome() {
+        val token = AppScreenCache.homeContinuation ?: return
+        if (token.isBlank() || isLoadingMore) return
+        isLoadingMore = true
+        scope.launch {
+            val next = withContext(Dispatchers.IO) {
+                runCatching { engine.getHomeContinuation(token) }.getOrNull()
+            }
+            if (next != null) {
+                AppScreenCache.homeContinuation = next.continuation
+                if (next.shelves.isNotEmpty()) {
+                    val merged = deduplicateShelves(homeShelves + next.shelves)
+                    AppScreenCache.homeShelves = merged
+                    homeShelves = merged
+                    AppSettingsStore.registerKnownHomeShelves(next.shelves.mapNotNull { it.title.takeIf(String::isNotBlank) })
+                }
+            } else {
+                AppScreenCache.homeContinuation = null
+            }
+            isLoadingMore = false
+        }
+    }
+
+    LaunchedEffect(authVersion) {
+        if (AppScreenCache.homeLoadedAuthVersion == authVersion &&
+            AppScreenCache.homeShelves != null
+        ) {
+            homeShelves = AppScreenCache.homeShelves.orEmpty()
+            exploreShelves = AppScreenCache.exploreShelves.orEmpty()
+            mixShelf = AppScreenCache.homeMixShelf
+            isLoading = false
+            errorMsg = null
+        } else {
+            loadAll(isPullRefresh = false)
+        }
+    }
+
+    // Explicit refresh ONLY when user taps the active "Inicio" tab a second time
+    var handledRetap by remember { mutableIntStateOf(retapTick) }
+    LaunchedEffect(retapTick) {
+        if (retapTick > handledRetap) {
+            handledRetap = retapTick
+            runCatching { tabListStates[selectedTab].animateScrollToItem(0) }
+            loadAll(isPullRefresh = homeShelves.isNotEmpty())
+        }
+    }
+
+    fun handleCardClick(card: BrowseCard) {
+        when (card.kind) {
+            ItemKind.SONG, ItemKind.VIDEO -> card.toTrack()?.let(onPlayTrack)
+            ItemKind.ALBUM -> card.browseId?.let(onOpenAlbum)
+            ItemKind.ARTIST -> card.browseId?.let(onOpenArtist)
+            ItemKind.PLAYLIST -> card.browseId?.let(onOpenPlaylist)
+        }
+    }
+
+    val curTabState = tabListStates[selectedTab]
+    val shouldLoadMore by remember(selectedTab, curTabState) {
+        derivedStateOf {
+            if (selectedTab != 0 && selectedTab != 1) return@derivedStateOf false
+            val total = curTabState.layoutInfo.totalItemsCount
+            val last = curTabState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && last >= total - 3
+        }
+    }
+    LaunchedEffect(shouldLoadMore, AppScreenCache.homeContinuation) {
+        if (shouldLoadMore && !isLoadingMore && !isLoading && !AppScreenCache.homeContinuation.isNullOrBlank()) {
+            loadMoreHome()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(YtBlack)
+    ) {
+        // Brand Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(YtRed),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = "Rust Music",
+                color = YtTextPrimary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = onOpenAccount) {
+                if (accountInfo.signedIn && !accountInfo.avatarUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = accountInfo.avatarUrl,
+                        contentDescription = "Cuenta",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.AccountCircle,
+                        contentDescription = "Cuenta",
+                        tint = if (accountInfo.signedIn) YtRed else YtTextPrimary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+        }
+
+        // 4 Organized Sub-Tabs
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            itemsIndexed(HOME_SUB_TABS) { idx, label ->
+                AdaptiveFilterChip(
+                    selected = selectedTab == idx,
+                    onClick = {
+                        selectedTab = idx
+                        AppScreenCache.homeSelectedTab = idx
+                    },
+                    label = label
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        when {
+            isLoading -> CenteredLoading()
+            errorMsg != null -> ErrorStateBox(
+                message = errorMsg!!,
+                onRetry = { loadAll(isPullRefresh = false) }
+            )
+            else -> PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = { loadAll(isPullRefresh = true) },
+                state = pullState,
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        state = pullState,
+                        isRefreshing = isRefreshing,
+                        containerColor = YtSurfaceVariant,
+                        color = YtRed,
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
+                },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = {
+                        val dur = settings.tabTransitionMs.coerceIn(0, 600)
+                        if (dur == 0) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            val dir = if (targetState >= initialState) 1 else -1
+                            (fadeIn(tween(dur, easing = FastOutSlowInEasing)) +
+                                slideInHorizontally(tween(dur, easing = FastOutSlowInEasing)) { dir * (it / 10) }) togetherWith
+                                (fadeOut(tween((dur * 0.8f).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing)) +
+                                    slideOutHorizontally(tween(dur, easing = FastOutSlowInEasing)) { -dir * (it / 10) })
+                        }
+                    },
+                    label = "homeSubTabAnim",
+                    modifier = Modifier.fillMaxSize()
+                ) { tabIdx ->
+                    val shelvesForTab = remember(tabIdx, homeShelves, exploreShelves, mixShelf) {
+                        classifyHomeTabShelves(tabIdx, homeShelves, exploreShelves, mixShelf)
+                    }
+                    val listState = tabListStates[tabIdx]
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 184.dp, top = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (shelvesForTab.isEmpty()) {
+                            item(key = "empty_$tabIdx") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(32.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Sin contenido en esta sección",
+                                        color = YtTextPrimary.copy(alpha = 0.65f),
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            }
+                        }
+                        shelvesForTab.forEachIndexed { sIdx, shelf ->
+                            val shelfKey = AppSettingsStore.normalizeShelfKey(shelf.title)
+                            val shelfStyle = settings.homeShelfStyles[shelfKey]
+                                ?: if (shelf.isList || shelf.title == MIX_SHELF_TITLE) {
+                                    HomeShelfStyle.LIST_4_ROWS
+                                } else {
+                                    HomeShelfStyle.GRID_CARDS
+                                }
+
+                            if (shelf.title.isNotBlank()) {
+                                item(
+                                    key = "hdr_${tabIdx}_${sIdx}_${shelf.title}",
+                                    contentType = "shelf_header"
+                                ) {
+                                    Text(
+                                        text = shelf.title,
+                                        color = YtTextPrimary,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .padding(horizontal = 16.dp)
+                                            .padding(top = if (sIdx == 0) 4.dp else 10.dp)
+                                    )
+                                }
+                            }
+
+                            item(
+                                key = "body_${tabIdx}_${sIdx}_${shelf.title}_${shelfStyle.name}",
+                                contentType = if (shelfStyle == HomeShelfStyle.LIST_4_ROWS) "four_row_shelf" else "carousel_row"
+                            ) {
+                                if (shelfStyle == HomeShelfStyle.LIST_4_ROWS) {
+                                    HorizontalFourRowShelf(
+                                        items = shelf.items,
+                                        currentVideoId = currentVideoId,
+                                        onPlayTrack = onPlayTrack,
+                                        onPlayNext = onPlayNext,
+                                        onAddToQueue = onAddToQueue,
+                                        onToggleLike = onToggleLike,
+                                        onAddToPlaylist = onAddToPlaylist,
+                                        onOpenArtist = onOpenArtist,
+                                        onCardClick = ::handleCardClick
+                                    )
+                                } else {
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        itemsIndexed(
+                                            items = shelf.items,
+                                            key = { iIdx, card -> "c_${tabIdx}_${sIdx}_${iIdx}_${card.videoId ?: card.browseId ?: card.title}" },
+                                            contentType = { _, _ -> "carousel_card" }
+                                        ) { _, card ->
+                                            CarouselCardItem(
+                                                card = card,
+                                                onClick = { handleCardClick(card) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isLoadingMore && (tabIdx == 0 || tabIdx == 1)) {
+                            item(key = "loading_more_$tabIdx") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 18.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = YtRed,
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,173 @@
+package com.ytmusic.rust.playback
+
+import android.content.Context
+import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.CacheWriter
+import com.ytmusic.rust.data.AppSettingsStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import uniffi.ytmusic_core.RepeatMode
+import uniffi.ytmusic_core.Track
+import uniffi.ytmusic_core.YtMusicEngine
+
+@OptIn(UnstableApi::class)
+object TrackPreloader {
+    private const val TAG = "YtMusicPlayback"
+    private const val NEXT_PRELOAD_BYTES = 1024L * 1024L // 1 MB (~60s of 128 kbps AAC)
+    private const val INITIAL_DELAY_MS = 3_000L
+    private const val LYRICS_INITIAL_DELAY_MS = 600L
+    private const val MAX_LYRICS_PRELOAD_UPCOMING = 2
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var activeJob: Job? = null
+    private var lyricsJob: Job? = null
+    @Volatile
+    private var activeWriter: CacheWriter? = null
+
+    fun preloadUpcoming(
+        context: Context,
+        engine: YtMusicEngine,
+        tracks: List<Track>,
+        currentIndex: Int,
+        repeatMode: RepeatMode
+    ) {
+        cancel()
+        if (tracks.isEmpty() || currentIndex !in tracks.indices) return
+
+        val currentTrack = tracks[currentIndex]
+        val currentId = currentTrack.videoId
+
+        // 1. Background lyrics preload (current + up to 2 upcoming tracks)
+        if (AppSettingsStore.current.preloadLyrics) {
+            val lyricsTargets = mutableListOf(currentTrack)
+            for (offset in 1..MAX_LYRICS_PRELOAD_UPCOMING) {
+                val nextIdx = currentIndex + offset
+                val resolvedIdx = when {
+                    nextIdx < tracks.size -> nextIdx
+                    repeatMode == RepeatMode.ALL && tracks.size > 1 -> nextIdx % tracks.size
+                    else -> -1
+                }
+                if (resolvedIdx in tracks.indices) {
+                    val cand = tracks[resolvedIdx]
+                    if (lyricsTargets.none { it.videoId == cand.videoId }) {
+                        lyricsTargets.add(cand)
+                    }
+                }
+            }
+            lyricsJob = scope.launch {
+                delay(LYRICS_INITIAL_DELAY_MS)
+                for (tr in lyricsTargets) {
+                    if (!isActive) break
+                    val opts = AppSettingsStore.current.toLyricsQueryOptions()
+                    val ok = runCatching {
+                        engine.getLyricsWithOptions(
+                            tr.videoId,
+                            tr.title,
+                            tr.artistDisplay,
+                            tr.durationMs,
+                            opts
+                        )
+                    }.isSuccess
+                    if (ok) {
+                        Log.d(TAG, "Preloaded lyrics for ${tr.videoId}")
+                    }
+                }
+            }
+        }
+
+        // 2. Background audio preload (1..5 upcoming tracks, 1 MB each)
+        val preloadCount = AppSettingsStore.current.preloadCount.coerceIn(0, 5)
+        if (preloadCount == 0) return
+
+        val nextCandidates = mutableListOf<Track>()
+        for (offset in 1..preloadCount) {
+            val nextIdx = currentIndex + offset
+            val resolvedIdx = when {
+                nextIdx < tracks.size -> nextIdx
+                repeatMode == RepeatMode.ALL && tracks.size > 1 -> nextIdx % tracks.size
+                else -> -1
+            }
+            if (resolvedIdx in tracks.indices) {
+                val cand = tracks[resolvedIdx]
+                if (cand.videoId != currentId && nextCandidates.none { it.videoId == cand.videoId }) {
+                    nextCandidates.add(cand)
+                }
+            }
+        }
+        if (nextCandidates.isEmpty()) return
+
+        val appCtx = context.applicationContext
+        activeJob = scope.launch {
+            delay(INITIAL_DELAY_MS)
+            // Only preload upcoming tracks (current track is buffered and cached sequentially by ExoPlayer)
+            for (track in nextCandidates) {
+                if (!isActive) break
+                cacheTrackBytes(
+                    appCtx = appCtx,
+                    engine = engine,
+                    videoId = track.videoId,
+                    maxBytes = NEXT_PRELOAD_BYTES
+                )
+            }
+        }
+    }
+
+    private fun cacheTrackBytes(
+        appCtx: Context,
+        engine: YtMusicEngine,
+        videoId: String,
+        maxBytes: Long
+    ) {
+        try {
+            val info = engine.getStreamInfo(videoId)
+            val totalLen = info.contentLength?.toLong()
+            val targetBytes = if (totalLen != null && totalLen > 0L) {
+                minOf(maxBytes, totalLen)
+            } else {
+                maxBytes
+            }
+            val already = AudioCacheManager.getCachedBytes(appCtx, videoId)
+            if (already >= targetBytes) {
+                Log.d(TAG, "Preload skip $videoId ($already/$targetBytes bytes cached)")
+                return
+            }
+            val dataSpec = DataSpec.Builder()
+                .setUri(PlaybackService.streamUri(videoId))
+                .setKey(videoId)
+                .setPosition(0L)
+                .setLength(targetBytes)
+                .build()
+
+            val writer = CacheWriter(
+                AudioCacheManager.createDataSourceForDownloading(appCtx),
+                dataSpec,
+                null,
+                null
+            )
+            activeWriter = writer
+            writer.cache()
+            activeWriter = null
+            Log.d(TAG, "Preloaded $videoId ($targetBytes bytes)")
+        } catch (e: Exception) {
+            activeWriter = null
+            Log.w(TAG, "Preload failed for $videoId: ${e.message}")
+        }
+    }
+
+    fun cancel() {
+        activeWriter?.cancel()
+        activeWriter = null
+        activeJob?.cancel()
+        activeJob = null
+        lyricsJob?.cancel()
+        lyricsJob = null
+    }
+}

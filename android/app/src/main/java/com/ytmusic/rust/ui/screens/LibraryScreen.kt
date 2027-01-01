@@ -1,0 +1,583 @@
+package com.ytmusic.rust.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.ytmusic.rust.data.AppScreenCache
+import com.ytmusic.rust.data.VisualStyle
+import com.ytmusic.rust.ui.components.AdaptiveActionButton
+import com.ytmusic.rust.ui.components.AdaptiveFilterChip
+import com.ytmusic.rust.ui.components.CenteredLoading
+import com.ytmusic.rust.ui.components.TrackRow
+import com.ytmusic.rust.ui.components.adaptiveDialogContainerColor
+import com.ytmusic.rust.ui.components.adaptiveDialogShape
+import com.ytmusic.rust.ui.components.liquidGlass
+import com.ytmusic.rust.ui.theme.LocalCoverPalette
+import com.ytmusic.rust.ui.theme.LocalPlayerSettings
+import com.ytmusic.rust.ui.theme.YtBlack
+import com.ytmusic.rust.ui.theme.YtRed
+import com.ytmusic.rust.ui.theme.YtSurface
+import com.ytmusic.rust.ui.theme.YtSurfaceVariant
+import com.ytmusic.rust.ui.theme.YtTextPrimary
+import com.ytmusic.rust.ui.theme.YtTextSecondary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.ytmusic_core.AccountInfo
+import uniffi.ytmusic_core.BrowseCard
+import uniffi.ytmusic_core.LocalPlaylist
+import uniffi.ytmusic_core.Track
+import uniffi.ytmusic_core.YtMusicEngine
+
+@Composable
+fun LibraryScreen(
+    engine: YtMusicEngine,
+    accountInfo: AccountInfo,
+    authVersion: Int,
+    currentVideoId: String?,
+    refreshTrigger: Int,
+    retapTick: Int = 0,
+    onOpenLogin: () -> Unit,
+    onPlayTracks: (List<Track>, Int, Boolean) -> Unit,
+    onPlayNext: (Track) -> Unit,
+    onAddToQueue: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
+    onOpenLocalPlaylist: (Long) -> Unit,
+    onOpenRemotePlaylist: (String) -> Unit,
+    onOpenArtist: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var selectedTab by remember { mutableIntStateOf(AppScreenCache.librarySelectedTab) } // 0 = Me gusta, 1 = Playlists, 2 = Historial
+    var liked by remember { mutableStateOf(AppScreenCache.libraryLiked.orEmpty()) }
+    var remotePlaylists by remember { mutableStateOf(AppScreenCache.libraryRemotePlaylists.orEmpty()) }
+    var playlists by remember { mutableStateOf(AppScreenCache.libraryLocalPlaylists.orEmpty()) }
+    var history by remember { mutableStateOf(AppScreenCache.libraryHistory.orEmpty()) }
+    var isLoading by remember { mutableStateOf(false) }
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+    var createOnGoogle by remember { mutableStateOf(accountInfo.signedIn) }
+
+    fun reload() {
+        scope.launch {
+            isLoading = true
+            withContext(Dispatchers.IO) {
+                val localLiked = runCatching { engine.getLikedTracks() }.getOrDefault(emptyList())
+                val localPls = runCatching { engine.getLocalPlaylists() }.getOrDefault(emptyList())
+                val localHist = runCatching { engine.getPlayHistory(100u) }.getOrDefault(emptyList())
+
+                val mergedLiked: List<Track>
+                val mergedRemPls: List<BrowseCard>
+                val mergedHist: List<Track>
+                if (accountInfo.signedIn) {
+                    val remLiked = runCatching { engine.getRemoteLikedTracks() }.getOrDefault(emptyList())
+                    val remPls = runCatching { engine.getRemotePlaylists() }.getOrDefault(emptyList())
+                    val remHist = runCatching { engine.getRemoteHistory() }.getOrDefault(emptyList())
+
+                    mergedLiked = (remLiked + localLiked).distinctBy { it.videoId }
+                    mergedRemPls = remPls
+                    mergedHist = (remHist + localHist).distinctBy { it.videoId }
+                } else {
+                    mergedLiked = localLiked
+                    mergedRemPls = emptyList()
+                    mergedHist = localHist
+                }
+                liked = mergedLiked
+                remotePlaylists = mergedRemPls
+                playlists = localPls
+                history = mergedHist
+
+                AppScreenCache.libraryLiked = mergedLiked
+                AppScreenCache.libraryRemotePlaylists = mergedRemPls
+                AppScreenCache.libraryLocalPlaylists = localPls
+                AppScreenCache.libraryHistory = mergedHist
+                AppScreenCache.libraryLoadedAuthVersion = authVersion
+                AppScreenCache.libraryLoadedRefreshVersion = refreshTrigger
+            }
+            isLoading = false
+        }
+    }
+
+    LaunchedEffect(authVersion, refreshTrigger) {
+        createOnGoogle = accountInfo.signedIn
+        val isCacheFresh = AppScreenCache.libraryLiked != null &&
+            AppScreenCache.libraryLoadedAuthVersion == authVersion &&
+            AppScreenCache.libraryLoadedRefreshVersion == refreshTrigger
+        if (isCacheFresh) {
+            liked = AppScreenCache.libraryLiked.orEmpty()
+            remotePlaylists = AppScreenCache.libraryRemotePlaylists.orEmpty()
+            playlists = AppScreenCache.libraryLocalPlaylists.orEmpty()
+            history = AppScreenCache.libraryHistory.orEmpty()
+            isLoading = false
+        } else {
+            reload()
+        }
+    }
+
+    // Explicit refresh ONLY when user taps the active "Biblioteca" tab a second time
+    var handledRetap by remember { mutableIntStateOf(retapTick) }
+    LaunchedEffect(retapTick) {
+        if (retapTick > handledRetap) {
+            handledRetap = retapTick
+            reload()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(YtBlack)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Biblioteca",
+                    color = YtTextPrimary,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (accountInfo.signedIn) {
+                    Text(
+                        text = "Sincronizado con ${accountInfo.name ?: "tu cuenta de Google"}",
+                        color = YtRed,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            IconButton(onClick = { reload() }) {
+                Icon(Icons.Filled.Refresh, contentDescription = "Actualizar", tint = YtTextPrimary)
+            }
+            if (selectedTab == 1) {
+                IconButton(onClick = {
+                    createOnGoogle = accountInfo.signedIn
+                    showCreateDialog = true
+                }) {
+                    Icon(Icons.Filled.Add, contentDescription = "Nueva playlist", tint = YtTextPrimary)
+                }
+            }
+            if (selectedTab == 2 && !accountInfo.signedIn && history.isNotEmpty()) {
+                TextButton(onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { engine.clearPlayHistory() }
+                        reload()
+                    }
+                }) {
+                    Text("Limpiar", color = YtRed)
+                }
+            }
+        }
+
+    val settings = LocalPlayerSettings.current
+    val coverPalette = LocalCoverPalette.current
+    val isMatYou = settings.visualStyle == VisualStyle.MATERIAL_YOU
+
+        if (!accountInfo.signedIn) {
+            val bannerShape = RoundedCornerShape(if (isMatYou) 28.dp else 14.dp)
+            val bannerMod = when {
+                settings.visualStyle == VisualStyle.LIQUID_GLASS -> Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 10.dp)
+                    .liquidGlass(
+                        enabled = true,
+                        shape = bannerShape,
+                        hazeState = null,
+                        transparency = settings.liquidGlassTransparency,
+                        elevated = false,
+                        borderWidth = 0.85.dp
+                    )
+                settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null -> Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 10.dp)
+                    .clip(bannerShape)
+                    .background(coverPalette.primaryContainer.copy(alpha = 0.45f))
+                else -> Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 10.dp)
+                    .clip(bannerShape)
+                    .background(YtSurfaceVariant)
+            }
+            Row(
+                modifier = bannerMod
+                    .clickable(onClick = onOpenLogin)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Filled.AccountCircle, null, tint = YtRed, modifier = Modifier.size(28.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Conectar cuenta de Google",
+                        color = YtTextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "Ver tus playlists, Me gusta e historial",
+                        color = YtTextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("Me gusta", "Playlists", "Historial").forEachIndexed { idx, label ->
+                AdaptiveFilterChip(
+                    selected = selectedTab == idx,
+                    onClick = {
+                        selectedTab = idx
+                        AppScreenCache.librarySelectedTab = idx
+                    },
+                    label = label
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        if (isLoading && liked.isEmpty() && remotePlaylists.isEmpty() && playlists.isEmpty() && history.isEmpty()) {
+            CenteredLoading()
+        } else {
+            when (selectedTab) {
+                0 -> {
+                    if (liked.isEmpty()) {
+                        EmptyHint("Aún no tienes canciones con Me gusta.\nPulsa el corazón en cualquier canción.")
+                    } else {
+                        LazyColumn(contentPadding = PaddingValues(bottom = 184.dp)) {
+                            item {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    AdaptiveActionButton(
+                                        text = "Reproducir",
+                                        icon = Icons.Filled.PlayArrow,
+                                        primary = true,
+                                        onClick = { onPlayTracks(liked, 0, false) }
+                                    )
+                                    AdaptiveActionButton(
+                                        text = "Aleatorio",
+                                        icon = Icons.Filled.Shuffle,
+                                        primary = false,
+                                        onClick = { onPlayTracks(liked, 0, true) }
+                                    )
+                                }
+                            }
+                            itemsIndexed(
+                                items = liked,
+                                key = { idx, t -> "liked_${idx}_${t.videoId}" },
+                                contentType = { _, _ -> "track_row" }
+                            ) { idx, track ->
+                                TrackRow(
+                                    track = track,
+                                    isPlaying = track.videoId == currentVideoId,
+                                    onClick = { onPlayTracks(liked, idx, false) },
+                                    onPlayNext = { onPlayNext(track) },
+                                    onAddToQueue = { onAddToQueue(track) },
+                                    onToggleLike = {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) { engine.toggleLike(track) }
+                                            reload()
+                                        }
+                                    },
+                                    onAddToPlaylist = { onAddToPlaylist(track) },
+                                    onOpenArtist = onOpenArtist
+                                )
+                            }
+                        }
+                    }
+                }
+                1 -> {
+                    if (remotePlaylists.isEmpty() && playlists.isEmpty()) {
+                        EmptyHint("No tienes playlists todavía.\nPulsa + para crear una.")
+                    } else {
+                        LazyColumn(contentPadding = PaddingValues(bottom = 184.dp)) {
+                            if (remotePlaylists.isNotEmpty()) {
+                                item {
+                                    Text(
+                                        text = "Playlists de YouTube Music",
+                                        color = YtTextSecondary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                    )
+                                }
+                                items(
+                                    items = remotePlaylists,
+                                    key = { rpl -> "rpl_${rpl.browseId ?: rpl.title}" },
+                                    contentType = { "remote_pl" }
+                                ) { rpl ->
+                                    val bid = rpl.browseId ?: return@items
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onOpenRemotePlaylist(bid) }
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(if (isMatYou) 18.dp else 8.dp))
+                                                .background(YtSurfaceVariant),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (!rpl.thumbnailUrl.isNullOrBlank()) {
+                                                AsyncImage(
+                                                    model = rpl.thumbnailUrl,
+                                                    contentDescription = rpl.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Icon(Icons.Filled.QueueMusic, null, tint = YtTextSecondary)
+                                            }
+                                        }
+                                        Spacer(Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                rpl.title,
+                                                color = YtTextPrimary,
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                rpl.subtitle.ifBlank { "YouTube Music" },
+                                                color = YtTextSecondary,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (playlists.isNotEmpty()) {
+                                item {
+                                    Text(
+                                        text = "Playlists locales",
+                                        color = YtTextSecondary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                    )
+                                }
+                                items(
+                                    items = playlists,
+                                    key = { "lpl_${it.id}" },
+                                    contentType = { "local_pl" }
+                                ) { pl ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onOpenLocalPlaylist(pl.id) }
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(if (isMatYou) 18.dp else 8.dp))
+                                                .background(YtSurfaceVariant),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (!pl.coverUrl.isNullOrBlank()) {
+                                                AsyncImage(
+                                                    model = pl.coverUrl,
+                                                    contentDescription = pl.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Icon(Icons.Filled.QueueMusic, null, tint = YtTextSecondary)
+                                            }
+                                        }
+                                        Spacer(Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(pl.name, color = YtTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                                            Text("${pl.trackCount} canciones • Local", color = YtTextSecondary, fontSize = 13.sp)
+                                        }
+                                        IconButton(onClick = {
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) { engine.deletePlaylist(pl.id) }
+                                                reload()
+                                            }
+                                        }) {
+                                            Icon(Icons.Filled.Delete, contentDescription = "Eliminar", tint = YtTextSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                2 -> {
+                    if (history.isEmpty()) {
+                        EmptyHint("Tu historial de reproducción aparecerá aquí.")
+                    } else {
+                        LazyColumn(contentPadding = PaddingValues(bottom = 184.dp)) {
+                            itemsIndexed(
+                                items = history,
+                                key = { idx, t -> "hist_${idx}_${t.videoId}" },
+                                contentType = { _, _ -> "track_row" }
+                            ) { idx, track ->
+                                TrackRow(
+                                    track = track,
+                                    isPlaying = track.videoId == currentVideoId,
+                                    onClick = { onPlayTracks(history, idx, false) },
+                                    onPlayNext = { onPlayNext(track) },
+                                    onAddToQueue = { onAddToQueue(track) },
+                                    onToggleLike = {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) { engine.toggleLike(track) }
+                                            reload()
+                                        }
+                                    },
+                                    onAddToPlaylist = { onAddToPlaylist(track) },
+                                    onOpenArtist = onOpenArtist
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateDialog = false },
+            shape = adaptiveDialogShape(),
+            containerColor = adaptiveDialogContainerColor(),
+            title = { Text("Nueva playlist", color = YtTextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        label = { Text("Nombre") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (accountInfo.signedIn) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable { createOnGoogle = !createOnGoogle }
+                        ) {
+                            Checkbox(
+                                checked = createOnGoogle,
+                                onCheckedChange = { createOnGoogle = it },
+                                colors = CheckboxDefaults.colors(checkedColor = YtRed)
+                            )
+                            Text("Guardar en mi cuenta de Google", color = YtTextPrimary, fontSize = 14.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newPlaylistName.isNotBlank(),
+                    onClick = {
+                        val name = newPlaylistName.trim()
+                        val useGoogle = createOnGoogle && accountInfo.signedIn
+                        showCreateDialog = false
+                        newPlaylistName = ""
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                if (useGoogle) {
+                                    runCatching { engine.createRemotePlaylist(name) }
+                                } else {
+                                    engine.createPlaylist(name)
+                                }
+                            }
+                            reload()
+                        }
+                    }
+                ) { Text("Crear", color = YtRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateDialog = false }) {
+                    Text("Cancelar", color = YtTextSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun EmptyHint(text: String) {
+    Box(
+        modifier = Modifier.fillMaxSize().padding(32.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text = text, color = YtTextSecondary, fontSize = 15.sp, lineHeight = 22.sp)
+    }
+}
