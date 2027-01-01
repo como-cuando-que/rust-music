@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Rust Music logo">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF1744"/>
+      <stop offset="55%" stop-color="#FF0033"/>
+      <stop offset="100%" stop-color="#B80025"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#bg)"/>
+  <rect x="4" y="4" width="120" height="60" rx="30" fill="url(#gloss)"/>
+  <circle cx="64" cy="64" r="34" fill="#FFFFFF" fill-opacity="0.18"/>
+  <circle cx="64" cy="64" r="32" fill="none" stroke="#FFFFFF" stroke-width="4.5"/>
+  <path d="M55 47 L55 81 L85 64 Z" fill="#FFFFFF"/>
+</svg>

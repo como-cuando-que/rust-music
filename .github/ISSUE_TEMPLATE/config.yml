@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "📦 Latest Releases"
+    url: https://github.com/como-cuando-que/rust-music/releases
+    about: Check if a newer version already includes your fix or feature.

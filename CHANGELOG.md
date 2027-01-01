@@ -1,0 +1,44 @@
+# Changelog
+
+All notable changes to **Rust Music** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.1] - 2026-12-31
+
+### Added
+- **Bidirectional Likes sync:** Imports Google YouTube Music liked songs (`VLLM`) into local SQLite on startup and library refresh, keeping the player heart/star indicator accurate across sessions.
+- **Full remote playlist management:** Remove individual tracks from your Google playlists and delete your own Google playlists (with confirmation dialog) directly from the app.
+- **Pull-to-refresh in Library:** Swipe down on *Likes*, *Playlists*, or *History* to sync with Google immediately.
+- **Automatic update check schedule:** Choose **Daily**, **Weekly**, **Monthly**, or **Manual only** under *Settings → About*, with an in-app update dialog featuring release notes, download progress, and *Skip / Later* actions.
+- **Multi-scheme Google Auth signing:** Added `SAPISID1PHASH` and `SAPISID3PHASH` alongside `SAPISIDHASH` in `Authorization` headers.
+
+### Fixed
+- **Play history live updates & ordering:** Playing a track (including resuming a session-restored track) now updates local SQLite and `Library → History` immediately, merging local and Google history so your most recently played track always appears at the top (`#1`).
+- **Google watch history reporting:** Fetches `videostatsPlaybackUrl` and `videostatsWatchtimeUrl` via an authenticated `WEB_REMIX` player call (without affecting fast `IOS_PRODUCER` audio streaming) and sends clean `playback` / `watchtime` pings (10 s & 30 s) without duplicating query parameters.
+- **Unliked songs cache protection:** Tracks unliked during a session no longer reappear from stale remote cache responses.
+- **Playlist & history parser compatibility:** Expanded `parse_remote_history` (`itemSectionRenderer`, two-column layouts) and `parse_playlist` (`musicResponsiveHeaderRenderer`, single-column `musicShelfRenderer`).
+- **Clear local history:** Clearing history in *Settings* now resets the in-memory Library cache immediately and is also accessible from *Library → History*.
+
+## [0.1.0] - 2026-12-31
+
+### Added
+- Initial public release of **Rust Music** (`com.rustmusic.app`).
+- **Rust core (`ytmusic_core`)** exposed via UniFFI (`0.28.3`) for Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`) with InnerTube browsing, search, radio, stream resolution, multi-provider lyrics, queue management, and SQLite storage.
+- **3 live visual styles:**
+  - *Liquid Glass* (real-time backdrop blur with Haze).
+  - *Material You Expressive* (Android 17–18 stadium pills, morphing play/pause button, split-track sliders, dynamic cover palette).
+  - *Original* (7 background themes & 8 accent colors).
+- **Apple Music-style full-bleed cover** with seamless outward progressive blur, adjustable cover height, and adjustable fade extension.
+- **9 lyrics providers** with word-by-word karaoke support (TTML, Apple Music JSON, NetEase YRC, enhanced LRC), provider status checker, and manual search with full-lyrics preview.
+- **4 organized Home sub-tabs** (*Para ti*, *Mixes*, *Vídeos*, *Explorar*) with infinite scroll, pull-to-refresh, and per-shelf layout options (*Grid* or *4-Row horizontal*).
+- **Live search predictions** while typing (`throttle-latest`), instant local matches, compact recommendations, and configurable recent search count.
+- **Queue management** with drag-handle (`≡`) reorder, configurable swipe left/right actions, long-press context menu, and song details dialog.
+- **Persistent MiniPlayer** across app restarts with 1–3 customizable quick-action buttons.
+- **Performance & playback:** Autoplay radio continuation, configurable LRU disk cache (150 MB – 2 GB), and background preloading (0–5 upcoming tracks + lyrics).
+- **Google Account sign-in** via WebView cookie extraction and `SAPISIDHASH` authentication.
+- **About section & in-app updater** powered by GitHub Releases.
+
+[0.1.1]: https://github.com/como-cuando-que/rust-music/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/como-cuando-que/rust-music/releases/tag/v0.1.0
