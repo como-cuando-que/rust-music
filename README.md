@@ -35,6 +35,7 @@
 <p>
   <a href="#-features">Features</a> &nbsp;·&nbsp;
   <a href="#-download--updates">Download</a> &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">Changelog</a> &nbsp;·&nbsp;
   <a href="#-lyrics-providers">Lyrics</a> &nbsp;·&nbsp;
   <a href="#-architecture">Architecture</a> &nbsp;·&nbsp;
   <a href="#-building-from-source">Build</a> &nbsp;·&nbsp;

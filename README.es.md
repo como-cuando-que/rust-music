@@ -35,6 +35,7 @@
 <p>
   <a href="#-características">Características</a> &nbsp;·&nbsp;
   <a href="#-descarga-y-actualizaciones">Descarga</a> &nbsp;·&nbsp;
+  <a href="CHANGELOG.es.md">Cambios</a> &nbsp;·&nbsp;
   <a href="#-proveedores-de-letras">Letras</a> &nbsp;·&nbsp;
   <a href="#-arquitectura">Arquitectura</a> &nbsp;·&nbsp;
   <a href="#-compilar-desde-cero">Compilar</a> &nbsp;·&nbsp;

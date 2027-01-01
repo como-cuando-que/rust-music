@@ -1,0 +1,46 @@
+# Historial de cambios (Changelog)
+
+[🇺🇸 English](CHANGELOG.md) · **🇪🇸 Español**
+
+Todos los cambios notables de **Rust Music** se documentan en este archivo.
+
+El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/),
+y este proyecto sigue [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
+
+## [0.1.1] - 2026-12-31
+
+### Añadido
+- **Sincronización bidireccional de Me gusta:** importa tus canciones con *Me gusta* de YouTube Music (`VLLM`) a SQLite local al abrir y refrescar la app, manteniendo sincronizado el corazón/estrella del reproductor.
+- **Gestión completa de playlists de Google:** ahora puedes quitar canciones individuales de tus playlists de Google y eliminar tus propias playlists de Google (con diálogo de confirmación) directamente desde la app.
+- **Recarga deslizando en Biblioteca (*pull-to-refresh*):** desliza hacia abajo en *Me gusta*, *Playlists* o *Historial* para sincronizar al instante con Google.
+- **Frecuencia de comprobación automática de actualizaciones:** elige **Diaria**, **Semanal**, **Mensual** o **Solo manual** en *Ajustes → Acerca de*, con un aviso limpio al abrir la app cuando hay una nueva versión (botones *Descargar*, *Omitir* y *Luego*).
+- **Firma de autenticación multi-esquema:** añade `SAPISID1PHASH` y `SAPISID3PHASH` junto a `SAPISIDHASH` en las cabeceras `Authorization`.
+
+### Corregido
+- **Historial de reproducción en vivo y orden correcto:** reproducir o reanudar una canción (incluso restaurada tras cerrar la app) actualiza SQLite y `Biblioteca → Historial` al instante, combinando historial local + Google para que lo más reciente aparezca siempre primero (`#1`).
+- **Registro del historial en tu cuenta de Google:** obtiene `videostatsPlaybackUrl` y `videostatsWatchtimeUrl` mediante una llamada `player` autenticada de `WEB_REMIX` (sin afectar el audio rápido de `IOS_PRODUCER`) y envía pings limpios de `playback` y `watchtime` (10 s y 30 s) sin duplicar parámetros.
+- **Caché de canciones desmarcadas:** las canciones a las que quitas *Me gusta* en la sesión ya no reaparecen por caché antigua de Google.
+- **Compatibilidad de parsers de historial y playlists:** ampliado `parse_remote_history` (`itemSectionRenderer`, vistas de dos columnas) y `parse_playlist` (`musicResponsiveHeaderRenderer`, `musicShelfRenderer` de una columna).
+- **Limpiar historial local:** al borrar el historial desde *Ajustes* se limpia también la caché en memoria de Biblioteca de inmediato, y ahora el botón *Limpiar* también está disponible en `Biblioteca → Historial`.
+
+## [0.1.0] - 2026-12-31
+
+### Añadido
+- Primera versión pública de **Rust Music** (`com.rustmusic.app`).
+- **Núcleo en Rust (`ytmusic_core`)** expuesto vía UniFFI (`0.28.3`) para Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`) con navegación InnerTube, búsqueda, radio, resolución de streams, letras multiproveedor, gestión de cola y almacenamiento SQLite.
+- **3 estilos visuales en vivo:**
+  - *Liquid Glass* (desenfoque en tiempo real con Haze).
+  - *Material You Expressive* (píldoras estilo Android 17–18, *Play/Pausa* con *shape morphing*, *split-track sliders* y paleta dinámica de la portada).
+  - *Original* (7 temas de fondo y 8 colores de acento).
+- **Portada completa estilo Apple Music** con difuminado progresivo continuo hacia afuera, altura y extensión ajustables.
+- **9 proveedores de letras** con karaoke palabra por palabra (TTML, Apple Music JSON, NetEase YRC, LRC mejorado), verificador de estado de fuentes y búsqueda manual con vista previa completa.
+- **4 subpestañas organizadas en Inicio** (*Para ti*, *Mixes*, *Vídeos*, *Explorar*) con scroll infinito, *pull-to-refresh* y diseño configurable por apartado (*Cuadros* o *Lista de 4*).
+- **Predicciones en vivo al escribir** (`throttle-latest`), coincidencias locales instantáneas, recomendaciones compactas y límite configurable de búsquedas recientes.
+- **Gestión de cola** con reordenamiento arrastrando el asa (`≡`), acciones configurables al deslizar izquierda/derecha, menú contextual y detalles de la canción.
+- **Mini-reproductor persistente** entre reinicios con 1 a 3 botones personalizables.
+- **Reproducción y rendimiento:** radio automática (*Autoplay*), caché LRU en disco (150 MB – 2 GB) y precarga en segundo plano (0–5 canciones + letras).
+- **Inicio de sesión con Google** mediante WebView y firma `SAPISIDHASH`.
+- **Apartado «Acerca de» y actualizador integrado** desde GitHub Releases.
+
+[0.1.1]: https://github.com/como-cuando-que/rust-music/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/como-cuando-que/rust-music/releases/tag/v0.1.0
