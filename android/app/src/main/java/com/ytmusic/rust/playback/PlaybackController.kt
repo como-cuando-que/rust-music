@@ -10,6 +10,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.ytmusic.rust.data.AppScreenCache
@@ -258,9 +259,61 @@ class PlaybackController(
         }
     }
 
+    private fun needsStudioCheck(track: Track): Boolean {
+        if (!AppSettingsStore.current.preferStudioAudio) return false
+        if (track.isVideo) return true
+        val lower = track.title.lowercase()
+        return lower.contains("official video") ||
+            lower.contains("official music video") ||
+            lower.contains("music video") ||
+            lower.contains("video oficial") ||
+            lower.contains("vídeo oficial") ||
+            lower.contains("videoclip") ||
+            lower.contains("visualizer") ||
+            lower.contains("(video)") ||
+            lower.contains("[video]")
+    }
+
+    fun setPreferredAudioOutputDevice(deviceId: Int?) {
+        AudioOutputManager.setSelectedDeviceId(deviceId)
+        val ctrl = mediaController ?: return
+        val args = Bundle().apply {
+            putInt(PlaybackService.EXTRA_DEVICE_ID, deviceId ?: -1)
+        }
+        runCatching {
+            ctrl.sendCustomCommand(
+                SessionCommand(PlaybackService.ACTION_SET_AUDIO_OUTPUT_DEVICE, Bundle.EMPTY),
+                args
+            )
+        }
+    }
+
     fun playTrack(track: Track, autoRadio: Boolean = true) {
         queueEpoch++
         lastAutoplaySeedId = null
+        val epoch = queueEpoch
+        if (needsStudioCheck(track)) {
+            _positionMs.value = 0L
+            _state.update {
+                it.copy(
+                    currentTrack = track,
+                    isBuffering = true,
+                    errorMessage = null
+                )
+            }
+            scope.launch {
+                val resolved = withContext(Dispatchers.IO) {
+                    runCatching { engine.resolveStudioTrack(track) }.getOrDefault(track)
+                }
+                if (epoch != queueEpoch) return@launch
+                startSingleTrackInternal(resolved, autoRadio, epoch)
+            }
+            return
+        }
+        startSingleTrackInternal(track, autoRadio, epoch)
+    }
+
+    private fun startSingleTrackInternal(track: Track, autoRadio: Boolean, epoch: Long) {
         val qs = engine.queueSet(listOf(track), 0)
         _positionMs.value = 0L
         _state.update {
@@ -283,7 +336,6 @@ class PlaybackController(
         persistSession()
 
         if (autoRadio) {
-            val epoch = queueEpoch
             scope.launch {
                 val radio = withContext(Dispatchers.IO) {
                     runCatching { engine.getRadioQueue(track.videoId) }.getOrDefault(emptyList())
@@ -318,7 +370,32 @@ class PlaybackController(
         if (tracks.isEmpty()) return
         queueEpoch++
         lastAutoplaySeedId = null
+        val epoch = queueEpoch
         val safeStart = startIndex.coerceIn(0, tracks.lastIndex)
+        val initialTrack = tracks[safeStart]
+        if (needsStudioCheck(initialTrack)) {
+            _positionMs.value = 0L
+            _state.update {
+                it.copy(
+                    currentTrack = initialTrack,
+                    isBuffering = true,
+                    errorMessage = null
+                )
+            }
+            scope.launch {
+                val resolvedFirst = withContext(Dispatchers.IO) {
+                    runCatching { engine.resolveStudioTrack(initialTrack) }.getOrDefault(initialTrack)
+                }
+                if (epoch != queueEpoch) return@launch
+                val adjusted = tracks.toMutableList().apply { this[safeStart] = resolvedFirst }
+                startTrackListInternal(adjusted, safeStart, shuffle, epoch)
+            }
+            return
+        }
+        startTrackListInternal(tracks, safeStart, shuffle, epoch)
+    }
+
+    private fun startTrackListInternal(tracks: List<Track>, safeStart: Int, shuffle: Boolean, epoch: Long) {
         val qs = engine.queueSet(tracks, safeStart)
         val track = qs.tracks[safeStart]
         _positionMs.value = 0L
@@ -343,6 +420,35 @@ class PlaybackController(
         refreshLikeStateAndRecordPlay(track)
         persistSession()
         maybeExtendQueueForAutoplay()
+
+        // Silently upgrade upcoming video tracks in the background (never interrupts active track)
+        if (AppSettingsStore.current.preferStudioAudio) {
+            val upcomingVideos = qs.tracks.mapIndexedNotNull { idx, tr ->
+                if (idx != safeStart && needsStudioCheck(tr)) idx to tr else null
+            }.take(6)
+            if (upcomingVideos.isNotEmpty()) {
+                scope.launch {
+                    for ((idx, tr) in upcomingVideos) {
+                        if (epoch != queueEpoch) break
+                        val resolved = withContext(Dispatchers.IO) {
+                            runCatching { engine.resolveStudioTrack(tr) }.getOrDefault(tr)
+                        }
+                        if (epoch != queueEpoch) break
+                        if (resolved.videoId != tr.videoId) {
+                            val liveCtrl = mediaController ?: break
+                            val curQ = _state.value.queue
+                            val liveIdx = curQ.indexOfFirst { it.videoId == tr.videoId }
+                            if (liveIdx in curQ.indices && liveIdx != liveCtrl.currentMediaItemIndex) {
+                                val updatedQ = curQ.toMutableList().apply { this[liveIdx] = resolved }
+                                engine.queueSet(updatedQ, liveCtrl.currentMediaItemIndex)
+                                liveCtrl.replaceMediaItem(liveIdx, resolved.toMediaItem())
+                                _state.update { it.copy(queue = updatedQ) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun playNext(track: Track) {
@@ -702,6 +808,7 @@ private fun Track.toMediaItem(): MediaItem {
         putString("album_browse_id", albumBrowseId)
         putString("artist_browse_id", artists.firstOrNull()?.browseId)
         putLong("duration_ms", durationMs?.toLong() ?: 0L)
+        putBoolean("is_video", isVideo)
     }
     val metadata = MediaMetadata.Builder()
         .setTitle(title)
@@ -735,7 +842,8 @@ private fun MediaItem.toTrackFallback(): Track {
         durationText = extras?.getString("duration_text"),
         durationMs = durMs,
         thumbnailUrl = md.artworkUri?.toString(),
-        isExplicit = false
+        isExplicit = false,
+        isVideo = extras?.getBoolean("is_video", false) ?: false
     )
 }
 

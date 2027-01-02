@@ -7,6 +7,23 @@ Todos los cambios notables de **Rust Music** se documentan en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/),
 y este proyecto sigue [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [0.6.0] - 2027-01-02
+
+### Añadido
+- **Reproducción sin pausas (Gapless Playback):** prioriza **WebM/Opus (`itag 251`)** vía `ANDROID_VR` con metadatos nativos Matroska `CodecDelay`/`DiscardPadding`, precarga temprana de la pista siguiente (`600 ms`, `2 MB` y pre-resolución de `StreamInfo` incluso con precarga en `0`) y un recortador ultraconservador de silencio digital de inicio (`GaplessSilenceTrimAudioProcessor`, `< -72 dBFS`, máx. `55 ms`) para flujos AAC de respaldo. Configurable en *Ajustes → Reproducción y cola*.
+- **Priorizar audio de estudio / álbum sobre videos oficiales:** detecta `OMV`/`UGC` frente a `ATV` en InnerTube (`Track.is_video`), resuelve versiones limpias de estudio mediante `SearchFilter::Songs` con matching estricto sin falsos positivos (rechaza `Live`, `En vivo`, `Remix`, `Cover`, `Acoustic`, `Karaoke`, etc. no solicitados) y caché persistente en SQLite (`studio_track_map`, 30 días hits / 24 h fallos), además de asegurar cortes de álbum al abrir álbumes completos (`get_album` vía `OLAK5uy_...`). Configurable en *Ajustes → Reproducción y cola*.
+- **Selector de salida de audio en el reproductor:** cambia entre **altavoz del teléfono**, **audífonos/parlantes Bluetooth**, **audífonos por cable/USB** o abre el **panel multimedia del sistema** directamente desde el reproductor a pantalla completa (`AudioOutputManager` + `SessionCommand` de Media3).
+- **Modo de rendimiento adaptable (`Automático`, `Fluidez (Gama baja)`, `Efectos completos`):** detecta dispositivos con poca RAM (`isLowRamDevice` / `≤ 3.5 GB` / `≤ 4` núcleos) y la escala de animaciones del sistema Android (`ANIMATOR_DURATION_SCALE` / `TRANSITION_ANIMATION_SCALE`) para omitir animaciones, pausar carátulas animadas y rotación de placeholders, usar blur ligero y refrescar letras a `30 Hz` sin sombras por carácter, sin afectar equipos de gama media o alta. Disponible en *Ajustes → Interfaz y navegación*.
+- **Resumen rápido «Qué hay de nuevo» tras actualizar:** muestra una ventana corta y cerrable una sola vez al abrir la app después de actualizar (omitida en instalaciones nuevas), manteniendo el changelog detallado en *Ajustes → Acerca de → Novedades de esta versión*.
+
+### Cambiado
+- **Apariencia predeterminada al instalar:** las instalaciones nuevas ahora inician en estilo **Original** por defecto (conservando la preferencia actual en instalaciones previas).
+- **Búsqueda de letras más rápida (`LRC.red`, `KuGou`, `NetEase 163`):** obtención de `ISRC` en paralelo con caché en memoria en `LRC.red`, `https://` y descarte temprano por duración en `KuGou`, endpoint `cloudsearch/pc` con respaldo en `NetEase`, timeouts de `3.2 s` por paso HTTP y pre-sondeo completo de fuentes en segundo plano desde `TrackPreloader`.
+- **Optimizaciones de scroll y memoria:** añadidas claves `key` y `contentType` en las listas/carruseles de `DetailScreens` y límite de caché de imágenes en RAM reducido al `15%` en hardware de gama baja.
+
+### Corregido
+- **Aperturas duplicadas de álbumes, artistas y playlists:** añadidos `navigateDetailSafe` (debounce de `420 ms`, verificación `Lifecycle.State.RESUMED`, `launchSingleTop = true` y bloqueo de ruta repetida), `popBackStackSafe` y `rememberDebouncedClick` en tarjetas.
+
 ## [0.5.2] - 2027-01-02
 
 ### Corregido

@@ -65,6 +65,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -72,6 +73,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
@@ -88,7 +90,9 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
@@ -163,10 +167,14 @@ import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.ytmusic.rust.data.ALL_LYRICS_PROVIDERS
 import com.ytmusic.rust.data.CoverStyle
+import com.ytmusic.rust.data.LocalPerformanceProfile
 import com.ytmusic.rust.data.MiniPlayerButton
 import com.ytmusic.rust.data.PlayerSettings
 import com.ytmusic.rust.data.QueueSwipeAction
 import com.ytmusic.rust.data.VisualStyle
+import com.ytmusic.rust.playback.AudioOutputDevice
+import com.ytmusic.rust.playback.AudioOutputKind
+import com.ytmusic.rust.playback.AudioOutputManager
 import com.ytmusic.rust.playback.PlaybackUiState
 import com.ytmusic.rust.playback.TrackDownloadManager
 import com.ytmusic.rust.ui.components.AdaptiveInTreeDialog
@@ -695,15 +703,31 @@ fun FullPlayerScreen(
     onMoveQueueItem: (Int, Int) -> Unit,
     onMoveQueueItemToPlayNext: (Int) -> Boolean,
     onToggleLikeTrack: (Track) -> Unit,
+    onSelectAudioOutput: (Int?) -> Unit = {},
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onToast: (String) -> Unit
 ) {
     val track = state.currentTrack ?: return
     val context = LocalContext.current
+    val perf = LocalPerformanceProfile.current
     val playerHazeState = remember { HazeState() }
     val downloadsMap by TrackDownloadManager.downloads.collectAsState()
     val currentDownload = downloadsMap[track.videoId]
+    val audioOutputDevices by remember(context) { AudioOutputManager.observeDevices(context) }
+        .collectAsState(initial = emptyList())
+    val selectedOutputDeviceId by AudioOutputManager.selectedDeviceId.collectAsState()
+    val activeOutputDevice = remember(audioOutputDevices, selectedOutputDeviceId) {
+        AudioOutputManager.resolveActiveDevice(audioOutputDevices, selectedOutputDeviceId)
+    }
+    val outputIcon = when (activeOutputDevice?.kind) {
+        AudioOutputKind.BLUETOOTH_HEADSET -> Icons.Filled.BluetoothAudio
+        AudioOutputKind.BLUETOOTH_SPEAKER -> Icons.Filled.Speaker
+        AudioOutputKind.WIRED_HEADSET -> Icons.Filled.Headphones
+        AudioOutputKind.USB_AUDIO -> Icons.Filled.Usb
+        else -> Icons.AutoMirrored.Filled.VolumeUp
+    }
+    val isExternalOutput = activeOutputDevice?.isExternal == true
 
     var showQueueSheet by remember { mutableStateOf(false) }
     var showLyricsSheet by remember { mutableStateOf(false) }
@@ -711,6 +735,7 @@ fun FullPlayerScreen(
     var showProviderDialog by remember { mutableStateOf(false) }
     var showManualLyricsDialog by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
+    var showAudioOutputDialog by remember { mutableStateOf(false) }
 
     val coverPalette = LocalCoverPalette.current
     val isMaterialYou = settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null
@@ -760,8 +785,9 @@ fun FullPlayerScreen(
     BackHandler(enabled = true) {
         onCollapse()
     }
-    BackHandler(enabled = showLyricsSheet || showQueueSheet || showMoreMenu || showModeMenu) {
+    BackHandler(enabled = showLyricsSheet || showQueueSheet || showMoreMenu || showModeMenu || showAudioOutputDialog) {
         when {
+            showAudioOutputDialog -> showAudioOutputDialog = false
             showMoreMenu -> showMoreMenu = false
             showModeMenu -> showModeMenu = false
             showLyricsSheet -> showLyricsSheet = false
@@ -1050,7 +1076,7 @@ fun FullPlayerScreen(
                             coverFadeIntensity = settings.coverFadeIntensity
                         )
                         val appleMotionSource = localAnimatedCoverPath ?: animatedArtwork?.tallVideoUrl ?: animatedArtwork?.squareVideoUrl
-                        if (settings.animatedCoversEnabled && !appleMotionSource.isNullOrBlank()) {
+                        if (settings.animatedCoversEnabled && perf.allowAnimatedCovers && !appleMotionSource.isNullOrBlank()) {
                             AnimatedAlbumCoverLayer(
                                 mediaSource = appleMotionSource,
                                 isActive = isVisible && state.isPlaying && !showLyricsSheet && !showQueueSheet,
@@ -1438,13 +1464,29 @@ fun FullPlayerScreen(
                             .clip(CircleShape)
                             .background(if (showLyricsSheet) activePillBg else Color.Transparent)
                             .clickable { showLyricsSheet = true }
-                            .padding(horizontal = 22.dp, vertical = 10.dp),
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             Icons.Filled.Lyrics,
                             contentDescription = "Letra",
                             tint = if (showLyricsSheet) Color.White else Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (isExternalOutput) activePillBg else Color.Transparent)
+                            .clickable { showAudioOutputDialog = true }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            outputIcon,
+                            contentDescription = "Salida de audio",
+                            tint = if (isExternalOutput) controlAccent else Color.White.copy(alpha = 0.85f),
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -1460,7 +1502,7 @@ fun FullPlayerScreen(
                             .clip(CircleShape)
                             .background(if (activeMode) activePillBg else Color.Transparent)
                             .clickable { showModeMenu = !showModeMenu }
-                            .padding(horizontal = 22.dp, vertical = 10.dp),
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -1476,7 +1518,7 @@ fun FullPlayerScreen(
                             .clip(CircleShape)
                             .background(if (showQueueSheet) activePillBg else Color.Transparent)
                             .clickable { showQueueSheet = true }
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                            .padding(horizontal = 15.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
@@ -1552,6 +1594,14 @@ fun FullPlayerScreen(
                         letterSpacing = 1.2.sp
                     )
                     Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { showAudioOutputDialog = true }) {
+                        Icon(
+                            outputIcon,
+                            contentDescription = "Salida de audio",
+                            tint = if (isExternalOutput) controlAccent else Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                     IconButton(onClick = { showQueueSheet = true }) {
                         Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Cola", tint = Color.White)
                     }
@@ -1641,7 +1691,7 @@ fun FullPlayerScreen(
                                 }
                             }
                             val squareMotionSource = localAnimatedCoverPath ?: animatedArtwork?.squareVideoUrl ?: animatedArtwork?.tallVideoUrl
-                            if (settings.animatedCoversEnabled && !squareMotionSource.isNullOrBlank()) {
+                            if (settings.animatedCoversEnabled && perf.allowAnimatedCovers && !squareMotionSource.isNullOrBlank()) {
                                 AnimatedAlbumCoverLayer(
                                     mediaSource = squareMotionSource,
                                     isActive = isVisible && state.isPlaying && !showLyricsSheet && !showQueueSheet,
@@ -2182,7 +2232,11 @@ fun FullPlayerScreen(
                             if (lr.isSynced && state.isPlaying) {
                                 var lastResyncWallMs = anchorWallMs
                                 while (isActive) {
-                                    withFrameNanos { }
+                                    if (perf.lyricTickIntervalMs > 0L) {
+                                        delay(perf.lyricTickIntervalMs)
+                                    } else {
+                                        withFrameNanos { }
+                                    }
                                     val nowWall = SystemClock.elapsedRealtime()
                                     val extPos = latestExternalPos
                                     if (abs(extPos - lastExternalSeen) > 240L) {
@@ -2297,6 +2351,7 @@ fun FullPlayerScreen(
                                     isActive = isActive,
                                     isPast = isPast,
                                     useWordSync = useWordSync,
+                                    allowGlow = perf.allowKaraokeGlow,
                                     posMsProvider = { smoothPosMs },
                                     activeFontSizeSp = fontCfg.activeSp,
                                     lineHeightSp = fontCfg.lineHeightSp,
@@ -2476,6 +2531,135 @@ fun FullPlayerScreen(
                     accent = if (repeatActive) (if (isMaterialYou) coverPalette!!.primaryAccent else YtRed) else Color.White,
                     onClick = { onCycleRepeat(); showModeMenu = false }
                 )
+            }
+        }
+
+        if (showAudioOutputDialog) {
+            AdaptiveInTreeDialog(
+                onDismissRequest = { showAudioOutputDialog = false },
+                title = "Salida de audio",
+                subtitle = activeOutputDevice?.name ?: "Predeterminado del sistema",
+                hazeState = activeHaze,
+                dismissButton = {
+                    TextButton(onClick = { showAudioOutputDialog = false }) {
+                        Text("Cerrar", color = YtTextSecondary)
+                    }
+                }
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val autoSelected = selectedOutputDeviceId == null
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (autoSelected) YtRed.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.05f))
+                            .clickable {
+                                onSelectAudioOutput(null)
+                                showAudioOutputDialog = false
+                                onToast("Salida de audio: Automático (sistema)")
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = null,
+                            tint = if (autoSelected) controlAccent else Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Automático (sistema)",
+                                color = if (autoSelected) controlAccent else YtTextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "Sigue el dispositivo activo del teléfono",
+                                color = YtTextSecondary,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        if (autoSelected) {
+                            Icon(Icons.Filled.CheckCircle, null, tint = controlAccent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    audioOutputDevices.forEach { dev ->
+                        val isSelected = selectedOutputDeviceId == dev.id
+                        val devIcon = when (dev.kind) {
+                            AudioOutputKind.BLUETOOTH_HEADSET -> Icons.Filled.BluetoothAudio
+                            AudioOutputKind.BLUETOOTH_SPEAKER -> Icons.Filled.Speaker
+                            AudioOutputKind.WIRED_HEADSET -> Icons.Filled.Headphones
+                            AudioOutputKind.USB_AUDIO -> Icons.Filled.Usb
+                            else -> Icons.AutoMirrored.Filled.VolumeUp
+                        }
+                        val kindLabel = when (dev.kind) {
+                            AudioOutputKind.BLUETOOTH_HEADSET -> "Audífonos Bluetooth"
+                            AudioOutputKind.BLUETOOTH_SPEAKER -> "Parlante Bluetooth"
+                            AudioOutputKind.WIRED_HEADSET -> "Audífonos con cable"
+                            AudioOutputKind.USB_AUDIO -> "Dispositivo USB"
+                            AudioOutputKind.SPEAKER -> "Altavoz integrado"
+                            AudioOutputKind.OTHER -> "Salida externa"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (isSelected) YtRed.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.05f))
+                                .clickable {
+                                    onSelectAudioOutput(dev.id)
+                                    showAudioOutputDialog = false
+                                    onToast("Salida: ${dev.name}")
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                devIcon,
+                                contentDescription = null,
+                                tint = if (isSelected) controlAccent else Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    dev.name,
+                                    color = if (isSelected) controlAccent else YtTextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(kindLabel, color = YtTextSecondary, fontSize = 11.5.sp)
+                            }
+                            if (isSelected) {
+                                Icon(Icons.Filled.CheckCircle, null, tint = controlAccent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 4.dp))
+                    OutlinedButton(
+                        onClick = {
+                            showAudioOutputDialog = false
+                            val ok = AudioOutputManager.openSystemMediaOutputSwitcher(context)
+                            if (!ok) {
+                                onToast("No se pudo abrir el panel de audio del sistema")
+                            }
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.Settings, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Panel de audio / Bluetooth", color = Color.White, fontSize = 12.5.sp)
+                    }
+                }
             }
         }
 
@@ -3657,6 +3841,7 @@ private fun SyncedLyricLineRow(
     isActive: Boolean,
     isPast: Boolean,
     useWordSync: Boolean,
+    allowGlow: Boolean = true,
     posMsProvider: () -> Long,
     activeFontSizeSp: Float,
     lineHeightSp: Float,
@@ -3724,6 +3909,7 @@ private fun SyncedLyricLineRow(
                 posMsProvider = posMsProvider,
                 fontSizeSp = activeFontSizeSp,
                 lineHeightSp = lineHeightSp,
+                allowGlow = allowGlow,
                 modifier = Modifier.fillMaxWidth()
             )
         } else {
@@ -3745,6 +3931,7 @@ private fun KaraokeLineText(
     posMsProvider: () -> Long,
     fontSizeSp: Float,
     lineHeightSp: Float,
+    allowGlow: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val posMs = posMsProvider() + 30L
@@ -3784,7 +3971,7 @@ private fun KaraokeLineText(
                             SpanStyle(
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
-                                shadow = if (afterGlow > 0.04f) {
+                                shadow = if (allowGlow && afterGlow > 0.04f) {
                                     Shadow(
                                         color = Color.White.copy(alpha = 0.38f * afterGlow),
                                         offset = Offset.Zero,
@@ -3802,11 +3989,13 @@ private fun KaraokeLineText(
                         val visibleLen = rawText.trimEnd(' ').length.coerceAtLeast(1)
                         val feather = (1.6f / visibleLen.toFloat()).coerceIn(0.32f, 0.85f)
                         val glowPeak = (4f * prog * (1f - prog)).coerceIn(0.25f, 1f)
-                        val activeShadow = Shadow(
-                            color = Color.White.copy(alpha = 0.42f * glowPeak),
-                            offset = Offset.Zero,
-                            blurRadius = 14f
-                        )
+                        val activeShadow = if (allowGlow) {
+                            Shadow(
+                                color = Color.White.copy(alpha = 0.42f * glowPeak),
+                                offset = Offset.Zero,
+                                blurRadius = 14f
+                            )
+                        } else null
                         rawText.forEachIndexed { cIdx, ch ->
                             if (ch == ' ') {
                                 append(' ')

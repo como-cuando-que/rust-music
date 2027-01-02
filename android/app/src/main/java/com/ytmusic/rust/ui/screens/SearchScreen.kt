@@ -98,6 +98,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ytmusic.rust.data.AppScreenCache
 import com.ytmusic.rust.data.AppSettingsStore
+import com.ytmusic.rust.data.LocalPerformanceProfile
 import com.ytmusic.rust.data.VisualStyle
 import com.ytmusic.rust.ui.components.AdaptiveFilterChip
 import com.ytmusic.rust.ui.components.AdaptivePullRefreshIndicator
@@ -575,8 +576,9 @@ fun SearchScreen(
         placeholderIdx = 0
     }
 
-    LaunchedEffect(dynamicPlaceholderEnabled, query, placeholderPool) {
-        if (!dynamicPlaceholderEnabled || query.isNotEmpty() || placeholderPool.size <= 1) return@LaunchedEffect
+    val perf = LocalPerformanceProfile.current
+    LaunchedEffect(dynamicPlaceholderEnabled, query, placeholderPool, perf.reducedEffects) {
+        if (!dynamicPlaceholderEnabled || perf.reducedEffects || query.isNotEmpty() || placeholderPool.size <= 1) return@LaunchedEffect
         while (isActive) {
             delay(3_500L)
             placeholderIdx = (placeholderIdx + 1) % placeholderPool.size

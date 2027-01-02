@@ -2,6 +2,7 @@ package com.ytmusic.rust.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.ytmusic.rust.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,6 +36,12 @@ enum class VisualStyle(val label: String) {
     LIQUID_GLASS("Liquid Glass"),
     MATERIAL_YOU("Material You"),
     ORIGINAL("Original")
+}
+
+enum class PerformanceMode(val label: String) {
+    AUTO("Automático"),
+    LOW_END("Fluidez (Gama baja)"),
+    FULL("Efectos completos")
 }
 
 enum class AppBackgroundTheme(
@@ -247,7 +254,7 @@ val DEFAULT_ENABLED_PROVIDERS: Set<String> = ALL_LYRICS_PROVIDERS
     .toSet()
 
 data class PlayerSettings(
-    val visualStyle: VisualStyle = VisualStyle.LIQUID_GLASS,
+    val visualStyle: VisualStyle = VisualStyle.ORIGINAL,
     val materialYouGlobal: Boolean = true,
     val liquidGlassCoverAccent: Boolean = false,
     val backgroundTheme: AppBackgroundTheme = AppBackgroundTheme.AMOLED,
@@ -264,7 +271,10 @@ data class PlayerSettings(
     val dynamicSearchPlaceholder: Boolean = true,
     val recentSearchesLimit: Int = 5,
     val tabTransitionMs: Int = 220,
+    val performanceMode: PerformanceMode = PerformanceMode.AUTO,
     val autoplayEnabled: Boolean = true,
+    val preferStudioAudio: Boolean = true,
+    val gaplessPlaybackEnabled: Boolean = true,
     val queueSwipeLeftAction: QueueSwipeAction = QueueSwipeAction.REMOVE,
     val queueSwipeRightAction: QueueSwipeAction = QueueSwipeAction.PLAY_NEXT,
     val homeShelfStyles: Map<String, HomeShelfStyle> = emptyMap(),
@@ -297,7 +307,8 @@ data class PlayerSettings(
     val autoDownloadRegenKeepManual: Boolean = true,
     val lastAutoDownloadRegenMs: Long = 0L,
     val animatedCoversEnabled: Boolean = true,
-    val animatedCoversWifiOnly: Boolean = false
+    val animatedCoversWifiOnly: Boolean = false,
+    val lastSeenAppVersion: String = ""
 ) {
     val liquidGlassEnabled: Boolean
         get() = visualStyle == VisualStyle.LIQUID_GLASS
@@ -403,6 +414,10 @@ object AppSettingsStore {
     private const val KEY_LAST_AUTO_DL_REGEN_MS = "last_auto_download_regen_ms"
     private const val KEY_ANIMATED_COVERS_ENABLED = "animated_covers_enabled"
     private const val KEY_ANIMATED_COVERS_WIFI_ONLY = "animated_covers_wifi_only"
+    private const val KEY_PERFORMANCE_MODE = "performance_mode"
+    private const val KEY_PREFER_STUDIO_AUDIO = "prefer_studio_audio"
+    private const val KEY_GAPLESS_PLAYBACK = "gapless_playback_enabled"
+    private const val KEY_LAST_SEEN_APP_VERSION = "last_seen_app_version"
 
     private var prefs: SharedPreferences? = null
     private val _state = MutableStateFlow(PlayerSettings())
@@ -415,6 +430,10 @@ object AppSettingsStore {
         if (prefs != null) return
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sp
+        if (sp.all.isEmpty()) {
+            // Fresh install: mark current version as seen so we don't show the post-update dialog
+            sp.edit().putString(KEY_LAST_SEEN_APP_VERSION, BuildConfig.VERSION_NAME).apply()
+        }
         _state.value = load(sp)
     }
 
@@ -458,7 +477,15 @@ object AppSettingsStore {
 
         val visualStyle = sp.getString(KEY_VISUAL_STYLE, null)
             ?.let { name -> VisualStyle.entries.firstOrNull { it.name == name } }
-            ?: if (sp.getBoolean(KEY_LIQUID_GLASS, true)) VisualStyle.LIQUID_GLASS else VisualStyle.ORIGINAL
+            ?: if (sp.contains(KEY_LIQUID_GLASS)) {
+                if (sp.getBoolean(KEY_LIQUID_GLASS, false)) VisualStyle.LIQUID_GLASS else VisualStyle.ORIGINAL
+            } else {
+                VisualStyle.ORIGINAL
+            }
+
+        val performanceMode = sp.getString(KEY_PERFORMANCE_MODE, null)
+            ?.let { name -> PerformanceMode.entries.firstOrNull { it.name == name } }
+            ?: PerformanceMode.AUTO
 
         val bgTheme = sp.getString(KEY_BG_THEME, null)
             ?.let { name -> AppBackgroundTheme.entries.firstOrNull { it.name == name } }
@@ -515,7 +542,10 @@ object AppSettingsStore {
             dynamicSearchPlaceholder = sp.getBoolean(KEY_DYNAMIC_PLACEHOLDER, true),
             recentSearchesLimit = sp.getInt(KEY_RECENT_SEARCHES_LIMIT, 5).coerceIn(2, 15),
             tabTransitionMs = sp.getInt(KEY_TAB_TRANSITION_MS, 220).coerceIn(0, 600),
+            performanceMode = performanceMode,
             autoplayEnabled = sp.getBoolean(KEY_AUTOPLAY, true),
+            preferStudioAudio = sp.getBoolean(KEY_PREFER_STUDIO_AUDIO, true),
+            gaplessPlaybackEnabled = sp.getBoolean(KEY_GAPLESS_PLAYBACK, true),
             queueSwipeLeftAction = swipeLeft,
             queueSwipeRightAction = swipeRight,
             homeShelfStyles = shelfStylesMap,
@@ -548,7 +578,8 @@ object AppSettingsStore {
             autoDownloadRegenKeepManual = sp.getBoolean(KEY_AUTO_DL_REGEN_KEEP_MANUAL, true),
             lastAutoDownloadRegenMs = sp.getLong(KEY_LAST_AUTO_DL_REGEN_MS, 0L),
             animatedCoversEnabled = sp.getBoolean(KEY_ANIMATED_COVERS_ENABLED, true),
-            animatedCoversWifiOnly = sp.getBoolean(KEY_ANIMATED_COVERS_WIFI_ONLY, false)
+            animatedCoversWifiOnly = sp.getBoolean(KEY_ANIMATED_COVERS_WIFI_ONLY, false),
+            lastSeenAppVersion = sp.getString(KEY_LAST_SEEN_APP_VERSION, "") ?: ""
         )
     }
 
@@ -576,7 +607,10 @@ object AppSettingsStore {
             putBoolean(KEY_DYNAMIC_PLACEHOLDER, next.dynamicSearchPlaceholder)
             putInt(KEY_RECENT_SEARCHES_LIMIT, next.recentSearchesLimit)
             putInt(KEY_TAB_TRANSITION_MS, next.tabTransitionMs)
+            putString(KEY_PERFORMANCE_MODE, next.performanceMode.name)
             putBoolean(KEY_AUTOPLAY, next.autoplayEnabled)
+            putBoolean(KEY_PREFER_STUDIO_AUDIO, next.preferStudioAudio)
+            putBoolean(KEY_GAPLESS_PLAYBACK, next.gaplessPlaybackEnabled)
             putString(KEY_QUEUE_SWIPE_LEFT, next.queueSwipeLeftAction.name)
             putString(KEY_QUEUE_SWIPE_RIGHT, next.queueSwipeRightAction.name)
             putInt(KEY_PRELOAD_COUNT, next.preloadCount)
@@ -608,6 +642,7 @@ object AppSettingsStore {
             putLong(KEY_LAST_AUTO_DL_REGEN_MS, next.lastAutoDownloadRegenMs)
             putBoolean(KEY_ANIMATED_COVERS_ENABLED, next.animatedCoversEnabled)
             putBoolean(KEY_ANIMATED_COVERS_WIFI_ONLY, next.animatedCoversWifiOnly)
+            putString(KEY_LAST_SEEN_APP_VERSION, next.lastSeenAppVersion)
             apply()
         }
     }

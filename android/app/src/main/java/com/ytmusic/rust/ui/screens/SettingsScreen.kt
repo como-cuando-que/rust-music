@@ -136,6 +136,7 @@ import com.ytmusic.rust.data.HomeShelfStyle
 import com.ytmusic.rust.data.LyricsFontSize
 import com.ytmusic.rust.data.MiniPlayerButton
 import com.ytmusic.rust.data.NetworkMonitor
+import com.ytmusic.rust.data.PerformanceMode
 import com.ytmusic.rust.data.PlayerSettings
 import com.ytmusic.rust.data.QueueSwipeAction
 import com.ytmusic.rust.data.ReleaseNoteBlock
@@ -1011,6 +1012,38 @@ fun SettingsScreen(
             }
         }
 
+        item(key = "app_performance_mode", contentType = "card_chips") {
+            Column(modifier = cardMod, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Modo de rendimiento",
+                    color = YtTextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    "En Automático se mantiene todo al máximo en equipos normales y se suavizan efectos solo en teléfonos con poca RAM o animaciones del sistema desactivadas.",
+                    color = YtTextSecondary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    PerformanceMode.entries.forEach { mode ->
+                        AdaptiveFilterChip(
+                            selected = settings.performanceMode == mode,
+                            onClick = {
+                                AppSettingsStore.update { s -> s.copy(performanceMode = mode) }
+                                onToast("Rendimiento: ${mode.label}")
+                            },
+                            label = mode.label
+                        )
+                    }
+                }
+            }
+        }
+
         item(key = "app_tab_transition", contentType = "card_sliders") {
             val ms = settings.tabTransitionMs
             val speedLabel = when {
@@ -1348,6 +1381,20 @@ fun SettingsScreen(
         if (cat == "playback") {
         item(key = "playback_preload", contentType = "card_chips") {
             Column(modifier = cardMod, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ToggleRow(
+                    title = "Priorizar audio de estudio sobre videos",
+                    subtitle = "Si reproduces un videoclip oficial, busca y reproduce la versión limpia del álbum cuando exista coincidencia exacta",
+                    checked = settings.preferStudioAudio,
+                    onCheckedChange = { AppSettingsStore.update { s -> s.copy(preferStudioAudio = it) } }
+                )
+                HorizontalDivider(color = YtDivider)
+                ToggleRow(
+                    title = "Reproducción sin pausas (Gapless)",
+                    subtitle = "Mantiene la continuidad del audio entre pistas conectadas en álbumes (prioriza Opus nativo y recorta silencios de codificador)",
+                    checked = settings.gaplessPlaybackEnabled,
+                    onCheckedChange = { AppSettingsStore.update { s -> s.copy(gaplessPlaybackEnabled = it) } }
+                )
+                HorizontalDivider(color = YtDivider)
                 ToggleRow(
                     title = "Reproducción automática (Autoplay)",
                     subtitle = "Al terminar una radio, álbum o playlist, añade canciones relacionadas automáticamente",

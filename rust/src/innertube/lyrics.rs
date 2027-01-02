@@ -12,6 +12,7 @@ use std::time::Duration;
 
 const APP_UA: &str = "YTMusicRust/0.2.0 (Android; BetterLyrics-compatible)";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(6);
+const SUB_HTTP_TIMEOUT: Duration = Duration::from_millis(3200);
 const PROBE_PROVIDER_TIMEOUT: Duration = Duration::from_millis(4500);
 
 pub const DEFAULT_PROVIDER_ORDER: &[&str] = &[
@@ -40,6 +41,7 @@ pub struct LyricsCache {
     entries: RwLock<HashMap<(String, String), LyricsResult>>,
     provider_probes: RwLock<HashMap<(String, String), Option<LyricsResult>>>,
     manual_overrides: RwLock<HashMap<String, LyricsResult>>,
+    isrc_cache: RwLock<HashMap<String, Vec<String>>>,
 }
 
 impl LyricsCache {
@@ -48,6 +50,7 @@ impl LyricsCache {
             entries: RwLock::new(HashMap::new()),
             provider_probes: RwLock::new(HashMap::new()),
             manual_overrides: RwLock::new(HashMap::new()),
+            isrc_cache: RwLock::new(HashMap::new()),
         }
     }
 
@@ -113,10 +116,19 @@ impl LyricsCache {
         self.manual_overrides.write().remove(video_id);
     }
 
+    pub fn get_isrcs(&self, key: &str) -> Option<Vec<String>> {
+        self.isrc_cache.read().get(key).cloned()
+    }
+
+    pub fn put_isrcs(&self, key: &str, isrcs: Vec<String>) {
+        self.isrc_cache.write().insert(key.to_string(), isrcs);
+    }
+
     pub fn clear(&self) {
         self.entries.write().clear();
         self.provider_probes.write().clear();
         self.manual_overrides.write().clear();
+        self.isrc_cache.write().clear();
     }
 }
 
@@ -905,75 +917,106 @@ async fn try_paxsenix_apple(
 
 // --- Provider 2: LRC.red / BetterLyrics Catalog (Public, ISRC -> TTML/LRC) ---
 
+async fn fetch_deezer_isrc(client: &InnerTubeClient, dz_id: u64) -> Option<String> {
+    let track_url = format!("https://api.deezer.com/track/{dz_id}");
+    let resp = client
+        .http()
+        .get(&track_url)
+        .timeout(SUB_HTTP_TIMEOUT)
+        .header("User-Agent", APP_UA)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let dz_json = resp.json::<Value>().await.ok()?;
+    dz_json
+        .get("isrc")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 async fn try_lrcred(
     client: &InnerTubeClient,
+    cache: &LyricsCache,
     title: &str,
     artist: &str,
     duration_ms: Option<u64>,
 ) -> Option<LyricsResult> {
     let cleaned_title = clean_title(title);
     let prim_artist = primary_artist_name(artist);
-    let query = format!("{prim_artist} {cleaned_title}").trim().to_string();
+    let isrc_key = format!(
+        "{}|{}",
+        prim_artist.to_lowercase(),
+        cleaned_title.to_lowercase()
+    );
 
-    let mut search_url = url::Url::parse("https://api.deezer.com/search").ok()?;
-    search_url
-        .query_pairs_mut()
-        .append_pair("q", &query)
-        .append_pair("limit", "5");
+    let isrcs: Vec<String> = if let Some(cached_isrcs) = cache.get_isrcs(&isrc_key) {
+        cached_isrcs
+    } else {
+        let query = format!("{prim_artist} {cleaned_title}").trim().to_string();
+        let mut search_url = url::Url::parse("https://api.deezer.com/search").ok()?;
+        search_url
+            .query_pairs_mut()
+            .append_pair("q", &query)
+            .append_pair("limit", "5");
 
-    let search_json: Value = client
-        .http()
-        .get(search_url)
-        .timeout(HTTP_TIMEOUT)
-        .header("User-Agent", APP_UA)
-        .send()
-        .await
-        .ok()?
-        .json()
-        .await
-        .ok()?;
-
-    let items = search_json.get("data")?.as_array()?;
-    let mut ranked: Vec<(u64, u64)> = items
-        .iter()
-        .filter_map(|it| {
-            let id = it.get("id")?.as_u64()?;
-            let dur_ms = it.get("duration").and_then(|v| v.as_u64()).map(|s| s * 1000);
-            let diff = duration_diff_ms(duration_ms, dur_ms);
-            if duration_ms.is_some() && diff > 25_000 {
-                return None;
-            }
-            Some((diff, id))
-        })
-        .collect();
-    ranked.sort_by_key(|(d, _)| *d);
-
-    for (_, dz_id) in ranked.into_iter().take(2) {
-        let track_url = format!("https://api.deezer.com/track/{dz_id}");
-        let Ok(resp) = client
+        let search_json: Value = client
             .http()
-            .get(&track_url)
-            .timeout(HTTP_TIMEOUT)
+            .get(search_url)
+            .timeout(SUB_HTTP_TIMEOUT)
             .header("User-Agent", APP_UA)
             .send()
             .await
-        else {
-            continue;
-        };
-        if !resp.status().is_success() {
-            continue;
-        }
-        let Ok(dz_json) = resp.json::<Value>().await else {
-            continue;
-        };
-        let Some(isrc) = dz_json
-            .get("isrc")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-        else {
-            continue;
-        };
+            .ok()?
+            .json()
+            .await
+            .ok()?;
 
+        let items = search_json.get("data")?.as_array()?;
+        let mut ranked: Vec<(u64, u64)> = items
+            .iter()
+            .filter_map(|it| {
+                let id = it.get("id")?.as_u64()?;
+                let dur_ms = it.get("duration").and_then(|v| v.as_u64()).map(|s| s * 1000);
+                let diff = duration_diff_ms(duration_ms, dur_ms);
+                if duration_ms.is_some() && diff > 25_000 {
+                    return None;
+                }
+                Some((diff, id))
+            })
+            .collect();
+        ranked.sort_by_key(|(d, _)| *d);
+
+        let top_ids: Vec<u64> = ranked.into_iter().take(2).map(|(_, id)| id).collect();
+        let found: Vec<String> = match top_ids.as_slice() {
+            [a, b] => {
+                let (ia, ib) = tokio::join!(
+                    fetch_deezer_isrc(client, *a),
+                    fetch_deezer_isrc(client, *b)
+                );
+                let mut out = Vec::with_capacity(2);
+                if let Some(s) = ia {
+                    out.push(s);
+                }
+                if let Some(s) = ib {
+                    if !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+                out
+            }
+            [a] => fetch_deezer_isrc(client, *a).await.into_iter().collect(),
+            _ => vec![],
+        };
+        cache.put_isrcs(&isrc_key, found.clone());
+        found
+    };
+
+    for isrc in isrcs {
         // Try TTML and LRC in parallel to halve latency
         let ttml_url = format!("https://lrc.red/s/{isrc}.ttml");
         let lrc_url = format!("https://lrc.red/s/{isrc}.lrc");
@@ -982,7 +1025,7 @@ async fn try_lrcred(
                 let resp = client
                     .http()
                     .get(&ttml_url)
-                    .timeout(HTTP_TIMEOUT)
+                    .timeout(SUB_HTTP_TIMEOUT)
                     .header("User-Agent", APP_UA)
                     .send()
                     .await
@@ -996,7 +1039,7 @@ async fn try_lrcred(
                 let resp = client
                     .http()
                     .get(&lrc_url)
-                    .timeout(HTTP_TIMEOUT)
+                    .timeout(SUB_HTTP_TIMEOUT)
                     .header("User-Agent", APP_UA)
                     .send()
                     .await
@@ -1269,13 +1312,13 @@ async fn try_kugou(
     let enc_kw = encode_uri_component(&keyword);
 
     let search_url = format!(
-        "http://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword={enc_kw}&page=1&pagesize=5&showtype=1"
+        "https://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword={enc_kw}&page=1&pagesize=5&showtype=1"
     );
 
     let search_json: Value = client
         .http()
         .get(&search_url)
-        .timeout(HTTP_TIMEOUT)
+        .timeout(SUB_HTTP_TIMEOUT)
         .header("User-Agent", APP_UA)
         .send()
         .await
@@ -1291,20 +1334,23 @@ async fn try_kugou(
             let hash = it.get("hash")?.as_str()?;
             let dur_ms = it.get("duration").and_then(|v| v.as_u64()).map(|s| s * 1000);
             let diff = duration_diff_ms(duration_ms, dur_ms);
+            if duration_ms.is_some() && diff > 25_000 {
+                return None;
+            }
             Some((diff, hash.to_string(), dur_ms.unwrap_or(0)))
         })
         .min_by_key(|(d, _, _)| *d)?;
 
     let dur_param = if best.2 > 0 { best.2 } else { duration_ms.unwrap_or(0) };
     let cand_url = format!(
-        "http://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword={enc_kw}&duration={dur_param}&hash={}",
+        "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword={enc_kw}&duration={dur_param}&hash={}",
         encode_uri_component(&best.1)
     );
 
     let cand_json: Value = client
         .http()
         .get(&cand_url)
-        .timeout(HTTP_TIMEOUT)
+        .timeout(SUB_HTTP_TIMEOUT)
         .header("User-Agent", APP_UA)
         .send()
         .await
@@ -1323,7 +1369,7 @@ async fn try_kugou(
         })?;
     let accesskey = first.get("accesskey")?.as_str()?;
 
-    let mut dl_url = url::Url::parse("http://lyrics.kugou.com/download").ok()?;
+    let mut dl_url = url::Url::parse("https://lyrics.kugou.com/download").ok()?;
     dl_url
         .query_pairs_mut()
         .append_pair("ver", "1")
@@ -1336,7 +1382,7 @@ async fn try_kugou(
     let dl_json: Value = client
         .http()
         .get(dl_url)
-        .timeout(HTTP_TIMEOUT)
+        .timeout(SUB_HTTP_TIMEOUT)
         .header("User-Agent", APP_UA)
         .send()
         .await
@@ -1363,20 +1409,17 @@ async fn try_kugou(
 
 // --- Provider 6: NetEase 163 Music (Public, YRC word-synced or LRC) ---
 
-async fn try_netease(
+async fn netease_search_best_id(
     client: &InnerTubeClient,
-    title: &str,
-    artist: &str,
+    endpoint: &str,
+    keyword: &str,
     duration_ms: Option<u64>,
-) -> Option<LyricsResult> {
-    let cleaned_title = clean_title(title);
-    let prim_artist = primary_artist_name(artist);
-    let keyword = format!("{prim_artist} {cleaned_title}").trim().to_string();
-
-    let mut search_url = url::Url::parse("https://music.163.com/api/search/get").ok()?;
+    dur_key: &str,
+) -> Option<u64> {
+    let mut search_url = url::Url::parse(endpoint).ok()?;
     search_url
         .query_pairs_mut()
-        .append_pair("s", &keyword)
+        .append_pair("s", keyword)
         .append_pair("type", "1")
         .append_pair("limit", "5")
         .append_pair("offset", "0");
@@ -1384,7 +1427,7 @@ async fn try_netease(
     let search_json: Value = client
         .http()
         .post(search_url)
-        .timeout(HTTP_TIMEOUT)
+        .timeout(SUB_HTTP_TIMEOUT)
         .header("User-Agent", APP_UA)
         .header("Referer", "https://music.163.com/")
         .send()
@@ -1395,25 +1438,58 @@ async fn try_netease(
         .ok()?;
 
     let songs = search_json.pointer("/result/songs")?.as_array()?;
-    let best_id = songs
+    songs
         .iter()
         .filter_map(|it| {
             let id = it.get("id")?.as_u64()?;
-            let dur = it.get("duration").and_then(|v| v.as_u64());
+            let dur = it.get(dur_key).and_then(|v| v.as_u64());
             let diff = duration_diff_ms(duration_ms, dur);
             if duration_ms.is_some() && diff > 25_000 {
                 return None;
             }
             Some((diff, id))
         })
-        .min_by_key(|(d, _)| *d)?
-        .1;
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, id)| id)
+}
+
+async fn try_netease(
+    client: &InnerTubeClient,
+    title: &str,
+    artist: &str,
+    duration_ms: Option<u64>,
+) -> Option<LyricsResult> {
+    let cleaned_title = clean_title(title);
+    let prim_artist = primary_artist_name(artist);
+    let keyword = format!("{prim_artist} {cleaned_title}").trim().to_string();
+
+    let best_id = match netease_search_best_id(
+        client,
+        "https://music.163.com/api/cloudsearch/pc",
+        &keyword,
+        duration_ms,
+        "dt",
+    )
+    .await
+    {
+        Some(id) => id,
+        None => {
+            netease_search_best_id(
+                client,
+                "https://music.163.com/api/search/get",
+                &keyword,
+                duration_ms,
+                "duration",
+            )
+            .await?
+        }
+    };
 
     let lyr_url = format!("https://music.163.com/api/song/lyric?id={best_id}&lv=1&yv=1&tv=1");
     let lyr_json: Value = client
         .http()
         .get(&lyr_url)
-        .timeout(HTTP_TIMEOUT)
+        .timeout(SUB_HTTP_TIMEOUT)
         .header("User-Agent", APP_UA)
         .header("Referer", "https://music.163.com/")
         .send()
@@ -1761,7 +1837,7 @@ pub async fn fetch_lyrics_with_options(
             } else {
                 let fetched = match provider.as_str() {
                     "paxsenix_apple" => try_paxsenix_apple(client, title, artist, duration_ms).await,
-                    "lrcred" => try_lrcred(client, title, artist, duration_ms).await,
+                    "lrcred" => try_lrcred(client, cache, title, artist, duration_ms).await,
                     "betterlyrics_api" => {
                         try_betterlyrics_api(client, title, artist, duration_ms, &effective_opts)
                             .await
@@ -1885,7 +1961,7 @@ pub async fn probe_single_lyrics_provider(
         let fut = async {
             match provider_id {
                 "paxsenix_apple" => try_paxsenix_apple(client, title, artist, duration_ms).await,
-                "lrcred" => try_lrcred(client, title, artist, duration_ms).await,
+                "lrcred" => try_lrcred(client, cache, title, artist, duration_ms).await,
                 "lrclib" => {
                     let (s, p) = try_lrclib(client, title, artist, duration_ms).await;
                     s.or(p)

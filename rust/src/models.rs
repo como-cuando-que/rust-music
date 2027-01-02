@@ -60,6 +60,8 @@ pub struct Track {
     pub duration_ms: Option<u64>,
     pub thumbnail_url: Option<String>,
     pub is_explicit: bool,
+    #[serde(default)]
+    pub is_video: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]

@@ -7,6 +7,23 @@ All notable changes to **Rust Music** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2027-01-02
+
+### Added
+- **Gapless playback:** Prioritizes **WebM/Opus (`itag 251`)** via `ANDROID_VR` with native Matroska `CodecDelay`/`DiscardPadding` metadata, aggressive next-track preloading (`600 ms`, `2 MB` for the immediate next track, plus `StreamInfo` pre-resolution even when preload count is `0`), and an ultra-conservative start-of-stream digital padding trimmer (`GaplessSilenceTrimAudioProcessor`, `< -72 dBFS`, max `55 ms`) for fallback AAC streams. Toggleable under *Settings → Playback & Queue*.
+- **Studio / album audio priority over official videos:** Detects `OMV`/`UGC` vs `ATV` from InnerTube (`Track.is_video`), resolves clean studio versions via `SearchFilter::Songs` with strict zero-false-positive matching (rejecting unrequested `Live`, `Remix`, `Cover`, `Acoustic`, `Karaoke`, etc.) and persistent SQLite caching (`studio_track_map`, 30-day TTL hits / 24 h misses), and ensures studio cuts inside `get_album` via the official audio playlist (`OLAK5uy_...`). Toggleable under *Settings → Playback & Queue*.
+- **Audio output device switcher in player:** Switch between **phone speaker**, **Bluetooth headphones/speakers**, **wired/USB audio**, or the **system media output panel** directly from the full-screen player (`AudioOutputManager` + Media3 custom `SessionCommand`).
+- **Adaptive performance mode (`Auto`, `Low-end`, `Full`):** Detects low-RAM hardware (`isLowRamDevice` / `≤ 3.5 GB` RAM / `≤ 4` cores) and Android's `ANIMATOR_DURATION_SCALE` / `TRANSITION_ANIMATION_SCALE` to skip animations, pause animated album covers and search placeholder rotation, lower blur resolution, and switch lyrics to `30 Hz` without character shadows — leaving mid/high-end devices completely untouched. Added under *Settings → Interface & Navigation*.
+- **Short post-update "What's New" dialog:** Shows a concise, dismissible summary once on launch after upgrading (skipped automatically on fresh installs), while keeping the full detailed changelog under *Settings → About → What's new in this version*.
+
+### Changed
+- **Default visual style on fresh install:** New installations now default to **Original** (existing users keep their saved visual style preference).
+- **Faster lyrics source lookup (`LRC.red`, `KuGou`, `NetEase 163`):** Parallel Deezer `ISRC` lookups with in-memory caching in `LRC.red`, `https://` + early duration filter in `KuGou`, faster `cloudsearch/pc` endpoint with fallback in `NetEase`, `3.2 s` per-step HTTP timeouts, and full background provider pre-probing in `TrackPreloader` so the source picker opens warm.
+- **Scroll & memory optimizations:** Added explicit `key` and `contentType` across `DetailScreens` lists/carousels and reduced Coil memory cache footprint to `15%` on low-RAM hardware.
+
+### Fixed
+- **Duplicate album, artist & playlist opens:** Added `navigateDetailSafe` (`420 ms` debounce, `Lifecycle.State.RESUMED` check, `launchSingleTop = true`, and duplicate-route guard), `popBackStackSafe`, and `rememberDebouncedClick` on cards.
+
 ## [0.5.2] - 2027-01-02
 
 ### Fixed

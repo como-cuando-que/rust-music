@@ -211,7 +211,32 @@ pub async fn resolve_audio_stream(
 
     let mut errors = Vec::new();
 
-    // 1. Primary: IOS_PRODUCER (no GVS PoToken cutoff, full HTTP 206 seeking)
+    // 1. Primary: ANDROID_VR (returns WebM/Opus itag 251 with native Matroska CodecDelay/DiscardPadding
+    //    for sample-accurate 0.0 ms gapless playback and full HTTP 206 seeking without PoToken)
+    match fetch_player(
+        client,
+        android_vr_context(client.hl(), client.gl(), None),
+        ANDROID_VR_UA,
+        video_id,
+        None,
+    )
+    .await
+    {
+        Ok(json) => {
+            if let Some(info) = pick_best_audio(&json, video_id, ANDROID_VR_UA, "ANDROID_VR") {
+                cache.put(info.clone());
+                return Ok(info);
+            }
+            let reason = json
+                .pointer("/playabilityStatus/reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("no direct audio formats");
+            errors.push(format!("ANDROID_VR: {reason}"));
+        }
+        Err(e) => errors.push(format!("ANDROID_VR: {e}")),
+    }
+
+    // 2. Fallback 1: IOS_PRODUCER (no GVS PoToken cutoff, full HTTP 206 seeking)
     match fetch_player(
         client,
         ios_producer_context(client.hl(), client.gl()),
@@ -235,7 +260,7 @@ pub async fn resolve_audio_stream(
         Err(e) => errors.push(format!("IOS_PRODUCER: {e}")),
     }
 
-    // 2. Fallback 1: IOS client
+    // 3. Fallback 2: IOS client
     match fetch_player(
         client,
         ios_context(client.hl(), client.gl(), None),
@@ -259,30 +284,6 @@ pub async fn resolve_audio_stream(
         Err(e) => errors.push(format!("IOS: {e}")),
     }
 
-    // 3. Fallback 2: ANDROID_VR client
-    match fetch_player(
-        client,
-        android_vr_context(client.hl(), client.gl(), None),
-        ANDROID_VR_UA,
-        video_id,
-        None,
-    )
-    .await
-    {
-        Ok(json) => {
-            if let Some(info) = pick_best_audio(&json, video_id, ANDROID_VR_UA, "ANDROID_VR") {
-                cache.put(info.clone());
-                return Ok(info);
-            }
-            let reason = json
-                .pointer("/playabilityStatus/reason")
-                .and_then(|v| v.as_str())
-                .unwrap_or("no direct audio formats");
-            errors.push(format!("ANDROID_VR: {reason}"));
-        }
-        Err(e) => errors.push(format!("ANDROID_VR: {e}")),
-    }
-
     Err(YtMusicError::StreamUnavailable(format!(
         "Could not resolve playable audio for {video_id} ({})",
         errors.join("; ")
@@ -297,18 +298,21 @@ pub async fn resolve_audio_stream_fallback(
     let prev_client = cache.get(video_id).map(|s| s.client_used);
     let mut errors = Vec::new();
 
-    if prev_client.as_deref() != Some("IOS") {
-        match fetch_player(
-            client,
-            ios_context(client.hl(), client.gl(), None),
-            IOS_UA,
-            video_id,
-            None,
-        )
-        .await
-        {
+    let order: &[&str] = match prev_client.as_deref() {
+        Some("ANDROID_VR") => &["IOS_PRODUCER", "IOS"],
+        Some("IOS_PRODUCER") => &["IOS", "ANDROID_VR"],
+        _ => &["IOS_PRODUCER", "ANDROID_VR"],
+    };
+
+    for cname in order {
+        let (ctx, ua) = match *cname {
+            "IOS_PRODUCER" => (ios_producer_context(client.hl(), client.gl()), IOS_PRODUCER_UA),
+            "IOS" => (ios_context(client.hl(), client.gl(), None), IOS_UA),
+            _ => (android_vr_context(client.hl(), client.gl(), None), ANDROID_VR_UA),
+        };
+        match fetch_player(client, ctx, ua, video_id, None).await {
             Ok(json) => {
-                if let Some(info) = pick_best_audio(&json, video_id, IOS_UA, "IOS") {
+                if let Some(info) = pick_best_audio(&json, video_id, ua, cname) {
                     cache.put(info.clone());
                     return Ok(info);
                 }
@@ -316,33 +320,10 @@ pub async fn resolve_audio_stream_fallback(
                     .pointer("/playabilityStatus/reason")
                     .and_then(|v| v.as_str())
                     .unwrap_or("no direct audio formats");
-                errors.push(format!("IOS: {reason}"));
+                errors.push(format!("{cname}: {reason}"));
             }
-            Err(e) => errors.push(format!("IOS: {e}")),
+            Err(e) => errors.push(format!("{cname}: {e}")),
         }
-    }
-
-    match fetch_player(
-        client,
-        android_vr_context(client.hl(), client.gl(), None),
-        ANDROID_VR_UA,
-        video_id,
-        None,
-    )
-    .await
-    {
-        Ok(json) => {
-            if let Some(info) = pick_best_audio(&json, video_id, ANDROID_VR_UA, "ANDROID_VR") {
-                cache.put(info.clone());
-                return Ok(info);
-            }
-            let reason = json
-                .pointer("/playabilityStatus/reason")
-                .and_then(|v| v.as_str())
-                .unwrap_or("no direct audio formats");
-            errors.push(format!("ANDROID_VR: {reason}"));
-        }
-        Err(e) => errors.push(format!("ANDROID_VR: {e}")),
     }
 
     Err(YtMusicError::StreamUnavailable(format!(

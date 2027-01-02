@@ -57,14 +57,14 @@
 Switch instantly between three distinct aesthetics from **Settings → Personalization & Appearance** without restarting:
 - **Liquid Glass** — Real-time backdrop blur powered by **Haze**, smoked translucent controls, specular rims, and deep album-art ambiance.
 - **Material You Expressive (Android 17–18 inspired)** — Stadium-pill navigation bar and chips (`CircleShape`), floating rounded MiniPlayer, elastic shape-morphing Play/Pause button, split-track expressive sliders, and dynamic cover-art color palettes.
-- **Original** — Crisp classic dark theme with **7 background themes** (*AMOLED*, *Charcoal*, *Slate*, *Midnight Blue*, *Night Purple*, *Forest Green*, *Dark Burgundy*) and **8 accent colors**.
+- **Original** *(default on fresh install)* — Crisp classic dark theme with **7 background themes** (*AMOLED*, *Charcoal*, *Slate*, *Midnight Blue*, *Night Purple*, *Forest Green*, *Dark Burgundy*) and **8 accent colors**.
 
 ### 🎧 Full-Bleed Player, Animated Covers & Smart Queue
 - **Apple Music-style full-bleed cover & animated artwork:** Seamless **outward progressive variable blur** (no inward cropping, no separating seam) with adjustable **cover height** and **fade extension**, plus optional silent looping **HLS animated album covers** (`1:1` square & `3:4` tall) powered by `media3-exoplayer-hls` with a *Wi-Fi only* option.
 - **Gesture-first controls:** Swipe horizontally on the cover to skip tracks; swipe down to minimize; swipe up to open the queue.
 - **Power queue management:** Drag-handle (`≡`) reordering, customizable left/right swipe actions (*Remove*, *Play next*, *Toggle like*), long-press context menu, and song details dialog.
 - **Persistent MiniPlayer:** Remembers your last queue, track, and position across app restarts, with **1–3 customizable quick-action buttons**.
-- **Playback engine:** Built on **Media3 / ExoPlayer** with background `MediaSessionService`, automatic radio continuation (*Autoplay*), configurable **LRU audio disk cache (150 MB – 2 GB)**, and background preloading for **0–5 upcoming tracks + lyrics**.
+- **Playback engine & gapless audio:** Built on **Media3 / ExoPlayer** with background `MediaSessionService`, native **WebM/Opus (`itag 251`) gapless playback** (plus safe AAC start-padding trimming and aggressive `2 MB` next-track preloading), automatic **studio/album audio priority** over official music videos, in-player **audio output device switcher** (phone speaker, Bluetooth, wired/USB, system panel), automatic radio continuation (*Autoplay*), configurable **LRU audio disk cache (150 MB – 2 GB)**, and adaptive **performance mode** (*Auto*, *Low-end*, *Full*) that respects system animation scales.
 
 ### 🎤 Multi-Provider Lyrics & Karaoke
 - Supports **word-by-word / syllable karaoke** (TTML, Apple Music JSON, NetEase YRC, enhanced LRC) with adjustable font size.
@@ -82,8 +82,8 @@ Switch instantly between three distinct aesthetics from **Settings → Personali
   - **Full remote playlist management:** create, add tracks, remove tracks, and delete your own Google playlists with confirmation.
 
 ### 🔄 Built-in Automatic In-App Updater
-- Checks **GitHub Releases** automatically on a configurable schedule (**Every 12 h**, **Daily**, **Weekly**, **Monthly**, or **Custom** `12 h`–`30 days`) or **manually on demand** from *Settings → About*, using strict **SemVer** comparison (`v0.5.2 > v0.5.1`) and persisted **HTTP `ETag`** release caching (`304 Not Modified`).
-- Prompts automatically when a newer version is available with **Download** (live progress bar + in-place installer) or **Remind later** (24-hour snooze).
+- Checks **GitHub Releases** automatically on a configurable schedule (**Every 12 h**, **Daily**, **Weekly**, **Monthly**, or **Custom** `12 h`–`30 days`) or **manually on demand** from *Settings → About*, using strict **SemVer** comparison (`v0.6.0 > v0.5.2`) and persisted **HTTP `ETag`** release caching (`304 Not Modified`).
+- Prompts automatically when a newer version is available with **Download** (live progress bar + in-place installer) or **Remind later** (24-hour snooze), and displays a concise **"What's New"** summary once after upgrading.
 
 ### 📥 Complete Offline Downloads & Smart Local Playlist
 - **Full offline bundle:** downloads audio, HD cover art, synced/karaoke **lyrics** (`offline_lyrics` SQLite table), and **animated album covers** (direct AVC SDR `.mp4`) into dedicated storage (`filesDir/downloads/`) outside the LRU cache for true zero-network playback and an `OFFLINE` badge.

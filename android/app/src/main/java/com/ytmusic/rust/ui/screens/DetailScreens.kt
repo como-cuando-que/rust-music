@@ -155,7 +155,11 @@ fun AlbumDetailScreen(
                             } else null
                         )
                     }
-                    itemsIndexed(a.tracks) { idx, track ->
+                    itemsIndexed(
+                        items = a.tracks,
+                        key = { idx, t -> "alb_${idx}_${t.videoId}" },
+                        contentType = { _, _ -> "track_row" }
+                    ) { idx, track ->
                         TrackRow(
                             track = track,
                             indexNumber = idx + 1,
@@ -245,7 +249,11 @@ fun ArtistDetailScreen(
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                             )
                         }
-                        itemsIndexed(ar.topSongs) { idx, track ->
+                        itemsIndexed(
+                            items = ar.topSongs,
+                            key = { idx, t -> "art_top_${idx}_${t.videoId}" },
+                            contentType = { _, _ -> "track_row" }
+                        ) { idx, track ->
                             TrackRow(
                                 track = track,
                                 isPlaying = track.videoId == currentVideoId,
@@ -260,7 +268,11 @@ fun ArtistDetailScreen(
                             )
                         }
                     }
-                    items(ar.shelves) { shelf ->
+                    items(
+                        items = ar.shelves,
+                        key = { s -> "art_sh_${s.title}" },
+                        contentType = { "artist_shelf" }
+                    ) { shelf ->
                         Column(modifier = Modifier.padding(top = 18.dp)) {
                             if (shelf.title.isNotBlank()) {
                                 Text(
@@ -275,7 +287,11 @@ fun ArtistDetailScreen(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(shelf.items) { card ->
+                                items(
+                                    items = shelf.items,
+                                    key = { c -> "art_c_${c.videoId ?: c.browseId ?: c.title}" },
+                                    contentType = { "carousel_card" }
+                                ) { card ->
                                     CarouselCardItem(card = card, onClick = {
                                         when (card.kind) {
                                             ItemKind.SONG, ItemKind.VIDEO -> card.toTrack()?.let(onPlayTrack)
@@ -400,7 +416,11 @@ fun PlaylistDetailScreen(
                             } else null
                         )
                     }
-                    itemsIndexed(p.tracks) { idx, track ->
+                    itemsIndexed(
+                        items = p.tracks,
+                        key = { idx, t -> "pl_${idx}_${t.videoId}" },
+                        contentType = { _, _ -> "track_row" }
+                    ) { idx, track ->
                         val dlItem = if (isDownloadsPlaylist) downloadsMap[track.videoId] else null
                         val originBadge = if (isDownloadsPlaylist && dlItem != null) {
                             if (dlItem.origin == DownloadOrigin.MANUAL) "Propia" else "Auto"

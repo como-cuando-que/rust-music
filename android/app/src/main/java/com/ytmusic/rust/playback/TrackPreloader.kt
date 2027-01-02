@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -21,9 +22,10 @@ import uniffi.ytmusic_core.YtMusicEngine
 @OptIn(UnstableApi::class)
 object TrackPreloader {
     private const val TAG = "YtMusicPlayback"
+    private const val IMMEDIATE_NEXT_PRELOAD_BYTES = 2L * 1024L * 1024L // 2 MB (matches ChunkedYoutubeDataSource)
     private const val NEXT_PRELOAD_BYTES = 1024L * 1024L // 1 MB (~60s of 128 kbps AAC)
-    private const val INITIAL_DELAY_MS = 3_000L
-    private const val LYRICS_INITIAL_DELAY_MS = 600L
+    private const val INITIAL_DELAY_MS = 600L
+    private const val LYRICS_INITIAL_DELAY_MS = 450L
     private const val MAX_LYRICS_PRELOAD_UPCOMING = 2
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -46,7 +48,7 @@ object TrackPreloader {
         val currentTrack = tracks[currentIndex]
         val currentId = currentTrack.videoId
 
-        // 1. Background lyrics preload (current + up to 2 upcoming tracks)
+        // 1. Background lyrics preload (current + up to 2 upcoming tracks) + warm provider selector cache
         if (AppSettingsStore.current.preloadLyrics) {
             val lyricsTargets = mutableListOf(currentTrack)
             for (offset in 1..MAX_LYRICS_PRELOAD_UPCOMING) {
@@ -65,9 +67,9 @@ object TrackPreloader {
             }
             lyricsJob = scope.launch {
                 delay(LYRICS_INITIAL_DELAY_MS)
-                for (tr in lyricsTargets) {
+                val opts = AppSettingsStore.current.toLyricsQueryOptions()
+                for ((idx, tr) in lyricsTargets.withIndex()) {
                     if (!isActive) break
-                    val opts = AppSettingsStore.current.toLyricsQueryOptions()
                     val ok = runCatching {
                         engine.getLyricsWithOptions(
                             tr.videoId,
@@ -80,15 +82,54 @@ object TrackPreloader {
                     if (ok) {
                         Log.d(TAG, "Preloaded lyrics for ${tr.videoId}")
                     }
+                    // Pre-probe all other enabled providers for the active track so the source picker opens warm
+                    if (idx == 0 && isActive) {
+                        val s = AppSettingsStore.current
+                        val toWarm = s.providerOrder.filter { it in s.enabledProviders }
+                        coroutineScope {
+                            for (pid in toWarm) {
+                                launch {
+                                    runCatching {
+                                        engine.probeLyricsProvider(
+                                            tr.videoId,
+                                            tr.title,
+                                            tr.artistDisplay,
+                                            tr.durationMs,
+                                            pid,
+                                            opts
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // 2. Background audio preload (skip linear preload while shuffle order is active)
+        // 2. Background audio preload for gapless transitions (skip linear preload while shuffle is active)
+        if (shuffleEnabled) return
         val preloadCount = AppSettingsStore.current.preloadCount.coerceIn(0, 5)
-        if (preloadCount == 0 || shuffleEnabled) return
+        val immediateNextIdx = when {
+            currentIndex + 1 < tracks.size -> currentIndex + 1
+            repeatMode == RepeatMode.ALL && tracks.size > 1 -> 0
+            else -> -1
+        }
 
-        val nextCandidates = mutableListOf<Track>()
+        val appCtx = context.applicationContext
+        if (preloadCount == 0) {
+            // Even when preloadCount == 0, resolve stream JSON (~4 KB) of immediate next track for gapless start
+            val nextTr = tracks.getOrNull(immediateNextIdx)
+            if (nextTr != null && nextTr.videoId != currentId && !TrackDownloadManager.isDownloaded(nextTr.videoId)) {
+                activeJob = scope.launch {
+                    delay(INITIAL_DELAY_MS)
+                    runCatching { engine.getStreamInfo(nextTr.videoId) }
+                }
+            }
+            return
+        }
+
+        val nextCandidates = mutableListOf<Pair<Int, Track>>()
         for (offset in 1..preloadCount) {
             val nextIdx = currentIndex + offset
             val resolvedIdx = when {
@@ -100,25 +141,25 @@ object TrackPreloader {
                 val cand = tracks[resolvedIdx]
                 if (cand.videoId != currentId &&
                     !TrackDownloadManager.isDownloaded(cand.videoId) &&
-                    nextCandidates.none { it.videoId == cand.videoId }
+                    nextCandidates.none { it.second.videoId == cand.videoId }
                 ) {
-                    nextCandidates.add(cand)
+                    nextCandidates.add(offset to cand)
                 }
             }
         }
         if (nextCandidates.isEmpty()) return
 
-        val appCtx = context.applicationContext
         activeJob = scope.launch {
             delay(INITIAL_DELAY_MS)
-            // Only preload upcoming tracks (current track is buffered and cached sequentially by ExoPlayer)
-            for (track in nextCandidates) {
+            // Preload 2 MB for the immediate next track (seamless gapless start), 1 MB for subsequent ones
+            for ((offset, track) in nextCandidates) {
                 if (!isActive) break
+                val bytes = if (offset == 1) IMMEDIATE_NEXT_PRELOAD_BYTES else NEXT_PRELOAD_BYTES
                 cacheTrackBytes(
                     appCtx = appCtx,
                     engine = engine,
                     videoId = track.videoId,
-                    maxBytes = NEXT_PRELOAD_BYTES
+                    maxBytes = bytes
                 )
             }
         }

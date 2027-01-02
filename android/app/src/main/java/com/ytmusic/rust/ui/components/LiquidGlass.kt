@@ -58,6 +58,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Size as CoilSize
 import coil.transform.Transformation
+import com.ytmusic.rust.data.LocalPerformanceProfile
 import com.ytmusic.rust.ui.theme.YtBlack
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
@@ -79,9 +80,12 @@ fun Modifier.liquidGlassSource(state: HazeState): Modifier = this.haze(state = s
  * on a downscaled software bitmap. Works identically on every Android GPU / MIUI / HyperOS driver
  * and is cached by Coil via [cacheKey].
  */
-class DeepBlurTransformation(private val blurPercent: Int) : Transformation {
+class DeepBlurTransformation(
+    private val blurPercent: Int,
+    private val lightweight: Boolean = false
+) : Transformation {
 
-    override val cacheKey: String = "deep_blur_v2_$blurPercent"
+    override val cacheKey: String = "deep_blur_v3_${blurPercent}_$lightweight"
 
     override suspend fun transform(input: Bitmap, size: CoilSize): Bitmap {
         val pct = blurPercent.coerceIn(0, 100)
@@ -95,7 +99,9 @@ class DeepBlurTransformation(private val blurPercent: Int) : Transformation {
 
         val t = pct / 100f
         // Perceptual curve: keeps high resolution for low percentages and scales smoothly down to 48px
-        val targetMax = (540f * (1f - t).pow(1.45f) + 48f).roundToInt().coerceIn(48, 540)
+        val maxBase = if (lightweight) 160f else 540f
+        val minBase = if (lightweight) 32f else 48f
+        val targetMax = (maxBase * (1f - t).pow(1.45f) + minBase).roundToInt().coerceIn(minBase.toInt(), maxBase.toInt())
 
         val inMax = max(src.width, src.height).coerceAtLeast(1)
         val scale = (targetMax.toFloat() / inMax.toFloat()).coerceAtMost(1f)
@@ -128,11 +134,12 @@ class DeepBlurTransformation(private val blurPercent: Int) : Transformation {
         } else {
             val u = ((pct - 8f) / 92f).coerceIn(0f, 1f)
             val passes = when {
+                lightweight -> if (pct < 24) 1 else 2
                 pct < 18 -> 1
                 pct < 34 -> 2
                 else -> 3
             }
-            val radius = (1f + 11f * u.pow(1.25f)).roundToInt().coerceIn(1, 12)
+            val radius = (1f + (if (lightweight) 6f else 11f) * u.pow(1.25f)).roundToInt().coerceIn(1, if (lightweight) 7 else 12)
             repeat(passes) {
                 boxBlurHorizontal(pixels, scratch, w, h, radius)
                 boxBlurVertical(scratch, pixels, w, h, radius)
@@ -510,6 +517,8 @@ fun BlurredAlbumBackdrop(
     val tr = transparency.coerceIn(0.10f, 0.95f)
     val frost = (1f - tr).coerceIn(0.05f, 0.90f)
 
+    val perf = LocalPerformanceProfile.current
+    val lightweight = perf.reducedEffects
     Box(modifier = modifier.background(YtBlack)) {
         val topAlpha = (0.06f + 0.08f * frost).coerceIn(0.05f, 0.18f)
         val midAlpha = (0.10f + 0.14f * frost).coerceIn(0.08f, 0.28f)
@@ -517,16 +526,16 @@ fun BlurredAlbumBackdrop(
         val fallbackAlpha = (0.10f + 0.22f * frost).coerceIn(0.08f, 0.36f)
         Crossfade(
             targetState = artworkUrl,
-            animationSpec = tween(durationMillis = 460),
+            animationSpec = tween(durationMillis = if (perf.disableAnimations) 0 else 460),
             label = "backdropCrossfade",
             modifier = Modifier.fillMaxSize()
         ) { url ->
             if (!url.isNullOrBlank()) {
-                val request = remember(url, blurPct) {
+                val request = remember(url, blurPct, lightweight) {
                     ImageRequest.Builder(context)
                         .data(url)
                         .allowHardware(false)
-                        .transformations(DeepBlurTransformation(blurPct))
+                        .transformations(DeepBlurTransformation(blurPct, lightweight))
                         .crossfade(false)
                         .build()
                 }

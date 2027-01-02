@@ -10,9 +10,10 @@ use crate::innertube::lyrics::{
     probe_single_lyrics_provider, LyricsCache,
 };
 use crate::innertube::parser::{
-    merge_and_organize_all_search, parse_account_info, parse_album, parse_artist,
-    parse_home_or_explore, parse_next_radio, parse_playlist, parse_remote_history,
-    parse_remote_playlists, parse_search, parse_suggestions,
+    looks_like_video_title, merge_and_organize_all_search, normalize_for_match, parse_account_info,
+    parse_album, parse_artist, parse_home_or_explore, parse_next_radio, parse_playlist,
+    parse_remote_history, parse_remote_playlists, parse_search, parse_suggestions,
+    pick_best_studio_candidate,
 };
 use crate::innertube::stream::{
     fetch_stream_chunk as resolve_chunk, resolve_audio_stream, resolve_audio_stream_fallback,
@@ -543,9 +544,92 @@ impl YtMusicEngine {
     pub fn get_album(&self, browse_id: String) -> Result<AlbumDetail, YtMusicError> {
         self.rt.block_on(async {
             let json = self.client.browse(Some(&browse_id), None).await?;
-            parse_album(&json, &browse_id)
-                .ok_or_else(|| YtMusicError::NotFound(format!("Album {browse_id} not parsed")))
+            let mut album = parse_album(&json, &browse_id)
+                .ok_or_else(|| YtMusicError::NotFound(format!("Album {browse_id} not parsed")))?;
+
+            // Guarantee studio/album versions if YouTube Music substituted an OMV inside the album
+            let flagged_indices: Vec<usize> = album
+                .tracks
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.is_video || looks_like_video_title(&t.title))
+                .map(|(i, _)| i)
+                .collect();
+
+            if !flagged_indices.is_empty() {
+                // Step 1: Try the album's official audio playlist (OLAK5uy_...) via next_radio
+                if let (Some(first_vid), Some(pid)) = (
+                    album.tracks.first().map(|t| t.video_id.clone()),
+                    album.playlist_id.clone(),
+                ) {
+                    if let Ok(Ok(radio_json)) = tokio::time::timeout(
+                        std::time::Duration::from_millis(1200),
+                        self.client.next_radio(&first_vid, Some(&pid)),
+                    )
+                    .await
+                    {
+                        let audio_tracks = parse_next_radio(&radio_json);
+                        for &idx in &flagged_indices {
+                            let cur = &album.tracks[idx];
+                            let cur_norm = normalize_for_match(
+                                &crate::innertube::lyrics::clean_title(&cur.title),
+                            );
+                            if let Some(replacement) = audio_tracks.get(idx).filter(|cand| {
+                                !cand.is_video
+                                    && normalize_for_match(
+                                        &crate::innertube::lyrics::clean_title(&cand.title),
+                                    ) == cur_norm
+                            }) {
+                                let mut fixed = replacement.clone();
+                                if fixed.album_title.is_none() {
+                                    fixed.album_title = Some(album.title.clone());
+                                }
+                                if fixed.album_browse_id.is_none() {
+                                    fixed.album_browse_id = Some(album.browse_id.clone());
+                                }
+                                album.tracks[idx] = fixed;
+                            }
+                        }
+                    }
+                }
+
+                // Step 2: For any still-flagged track (up to 3 in parallel), search Songs (ATV only)
+                let still_flagged: Vec<usize> = flagged_indices
+                    .into_iter()
+                    .filter(|&i| {
+                        let t = &album.tracks[i];
+                        t.is_video || looks_like_video_title(&t.title)
+                    })
+                    .take(3)
+                    .collect();
+                for idx in still_flagged {
+                    let src = album.tracks[idx].clone();
+                    if let Some(resolved) = self
+                        .resolve_studio_track_async(&src, Some(&album.browse_id), Some(&album.title))
+                        .await
+                    {
+                        album.tracks[idx] = resolved;
+                    }
+                }
+            }
+
+            Ok(album)
         })
+    }
+
+    pub fn resolve_studio_track(&self, track: Track) -> Track {
+        if !track.is_video && !looks_like_video_title(&track.title) {
+            return track;
+        }
+        if let Ok(Some(cached)) = self.storage.get_studio_track_cache(&track.video_id) {
+            return cached.unwrap_or(track);
+        }
+        let resolved = self.rt.block_on(self.resolve_studio_track_async(
+            &track,
+            track.album_browse_id.as_deref(),
+            track.album_title.as_deref(),
+        ));
+        resolved.unwrap_or(track)
     }
 
     pub fn get_artist(&self, browse_id: String) -> Result<ArtistDetail, YtMusicError> {
@@ -987,6 +1071,7 @@ impl YtMusicEngine {
                                     duration_text: card.duration_text,
                                     thumbnail_url: card.thumbnail_url,
                                     is_explicit: false,
+                                    is_video: card.kind == ItemKind::Video,
                                 };
                                 push_track(tr, &mut picked, &mut excluded, &mut seed_ids);
                             }
@@ -1042,6 +1127,7 @@ impl YtMusicEngine {
                                     duration_text: card.duration_text,
                                     thumbnail_url: card.thumbnail_url,
                                     is_explicit: false,
+                                    is_video: card.kind == ItemKind::Video,
                                 };
                                 push_track(tr, &mut picked, &mut excluded, &mut seed_ids);
                             }
@@ -1095,6 +1181,45 @@ impl YtMusicEngine {
     pub fn resolve_animated_artwork_mp4_url(&self, m3u8_url: String) -> Option<String> {
         self.rt
             .block_on(resolve_animated_artwork_mp4_url(&self.client, &m3u8_url))
+    }
+}
+
+impl YtMusicEngine {
+    async fn resolve_studio_track_async(
+        &self,
+        track: &Track,
+        expected_album_id: Option<&str>,
+        expected_album_title: Option<&str>,
+    ) -> Option<Track> {
+        if let Ok(Some(cached)) = self.storage.get_studio_track_cache(&track.video_id) {
+            return cached;
+        }
+        let cleaned = crate::innertube::lyrics::clean_title(&track.title);
+        let prim_artist = crate::innertube::lyrics::primary_artist_name(&track.artist_display);
+        let query = format!("{prim_artist} {cleaned}").trim().to_string();
+        if query.is_empty() {
+            return None;
+        }
+        let search_res = tokio::time::timeout(
+            std::time::Duration::from_millis(1200),
+            self.client.search(&query, SearchFilter::Songs, None),
+        )
+        .await;
+        let Ok(Ok(json)) = search_res else {
+            return None;
+        };
+        let parsed = parse_search(&json, &query);
+        let cards: Vec<BrowseCard> = parsed.shelves.into_iter().flat_map(|s| s.items).collect();
+        let winner = pick_best_studio_candidate(
+            track,
+            &cards,
+            expected_album_id,
+            expected_album_title,
+        );
+        let _ = self
+            .storage
+            .save_studio_track_cache(&track.video_id, winner.as_ref());
+        winner
     }
 }
 
@@ -1270,6 +1395,7 @@ mod tests {
             duration_ms: Some(180_000),
             thumbnail_url: None,
             is_explicit: false,
+            is_video: false,
         };
 
         engine.toggle_like(mk("like_1")).unwrap();

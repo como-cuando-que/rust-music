@@ -1,6 +1,7 @@
 package com.ytmusic.rust.ui
 
 import android.net.Uri
+import android.os.SystemClock
 import android.webkit.CookieManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -55,6 +56,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -86,6 +88,8 @@ import com.ytmusic.rust.BuildConfig
 import com.ytmusic.rust.data.AppScreenCache
 import com.ytmusic.rust.data.AppSettingsStore
 import com.ytmusic.rust.data.AppUpdater
+import com.ytmusic.rust.data.DevicePerformance
+import com.ytmusic.rust.data.LocalPerformanceProfile
 import com.ytmusic.rust.data.NetworkMonitor
 import com.ytmusic.rust.data.ReleaseUpdateInfo
 import com.ytmusic.rust.data.UpdateCheckResult
@@ -220,7 +224,39 @@ fun YtMusicRoot(
     var searchRetapTick by remember { mutableIntStateOf(0) }
     var settingsRetapTick by remember { mutableIntStateOf(0) }
     var autoUpdateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
+    var showPostUpdateWhatsNew by remember { mutableStateOf(false) }
     var dismissedUpdateTagThisSession by remember { mutableStateOf<String?>(null) }
+    var lastDetailNavMs by remember { mutableLongStateOf(0L) }
+    var perfRefreshTick by remember { mutableIntStateOf(0) }
+    val perfProfile = remember(settings.performanceMode, perfRefreshTick) {
+        DevicePerformance.resolveProfile(context, settings.performanceMode)
+    }
+
+    fun navigateDetailSafe(route: String) {
+        val now = SystemClock.elapsedRealtime()
+        val curEntry = navController.currentBackStackEntry
+        if (curEntry != null && !curEntry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        if (now - lastDetailNavMs < 420L) return
+        val curRoute = curEntry?.destination?.route
+        val curArg = curEntry?.arguments?.getString("browseId")
+        val curLocalId = curEntry?.arguments?.getLong("id", -1L)
+        val currentResolved = when (curRoute) {
+            Routes.ALBUM -> curArg?.let { Routes.album(Uri.decode(it)) }
+            Routes.ARTIST -> curArg?.let { Routes.artist(Uri.decode(it)) }
+            Routes.PLAYLIST -> curArg?.let { Routes.playlist(Uri.decode(it)) }
+            Routes.LOCAL_PLAYLIST -> if (curLocalId != null && curLocalId >= 0L) Routes.localPlaylist(curLocalId) else null
+            else -> curRoute
+        }
+        if (currentResolved == route) return
+        lastDetailNavMs = now
+        navController.navigate(route) { launchSingleTop = true }
+    }
+
+    fun popBackStackSafe() {
+        val curEntry = navController.currentBackStackEntry
+        if (curEntry != null && !curEntry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        navController.popBackStack()
+    }
     var autoDownloading by remember { mutableStateOf(false) }
     var autoDownloadProgress by remember { mutableFloatStateOf(0f) }
     var autoDownloadDetail by remember { mutableStateOf("") }
@@ -241,10 +277,11 @@ fun YtMusicRoot(
         localAnimatedCoverPath,
         settings.animatedCoversEnabled,
         settings.animatedCoversWifiOnly,
+        perfProfile.allowAnimatedCovers,
         isOnline
     ) {
         val tr = currentTrack
-        if (tr == null || !settings.animatedCoversEnabled) {
+        if (tr == null || !settings.animatedCoversEnabled || !perfProfile.allowAnimatedCovers) {
             currentAnimatedArtwork = null
             return@LaunchedEffect
         }
@@ -357,6 +394,7 @@ fun YtMusicRoot(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) {
                 NetworkMonitor.recheck()
+                perfRefreshTick++
                 updateCheckTick++
                 TrackDownloadManager.checkScheduledRegeneration()
             }
@@ -377,6 +415,16 @@ fun YtMusicRoot(
         val isSnoozed = info.tagName == cur.updateSnoozedTag &&
             System.currentTimeMillis() < cur.updateSnoozedUntilMs
         return !isSnoozed
+    }
+
+    LaunchedEffect(Unit) {
+        val lastSeen = AppSettingsStore.current.lastSeenAppVersion
+        if (lastSeen.isBlank() || AppUpdater.compareSemVer(BuildConfig.VERSION_NAME, lastSeen) > 0) {
+            delay(650L)
+            if (autoUpdateInfo == null) {
+                showPostUpdateWhatsNew = true
+            }
+        }
     }
 
     LaunchedEffect(
@@ -494,6 +542,7 @@ fun YtMusicRoot(
         coverPalette = extractCoverPalette(context, playbackState.currentTrack?.thumbnailUrl)
     }
 
+    CompositionLocalProvider(LocalPerformanceProfile provides perfProfile) {
     YtMusicTheme(settings = settings, coverPalette = coverPalette) {
     CompositionLocalProvider(
         LocalMainHazeState provides (if (settings.liquidGlassEnabled) mainHazeState else null),
@@ -530,7 +579,7 @@ fun YtMusicRoot(
                 startDestination = Routes.HOME,
                 modifier = Modifier.fillMaxSize(),
                 enterTransition = {
-                    val dur = AppSettingsStore.current.tabTransitionMs.coerceIn(0, 600)
+                    val dur = if (perfProfile.disableAnimations) 0 else AppSettingsStore.current.tabTransitionMs.coerceIn(0, 600)
                     if (dur == 0) return@NavHost EnterTransition.None
                     val fromIdx = tabOrder[initialState.destination.route]
                     val toIdx = tabOrder[targetState.destination.route]
@@ -543,7 +592,7 @@ fun YtMusicRoot(
                     }
                 },
                 exitTransition = {
-                    val dur = AppSettingsStore.current.tabTransitionMs.coerceIn(0, 600)
+                    val dur = if (perfProfile.disableAnimations) 0 else AppSettingsStore.current.tabTransitionMs.coerceIn(0, 600)
                     if (dur == 0) return@NavHost ExitTransition.None
                     val fromIdx = tabOrder[initialState.destination.route]
                     val toIdx = tabOrder[targetState.destination.route]
@@ -557,7 +606,7 @@ fun YtMusicRoot(
                     }
                 },
                 popEnterTransition = {
-                    val dur = AppSettingsStore.current.tabTransitionMs.coerceIn(0, 600)
+                    val dur = if (perfProfile.disableAnimations) 0 else AppSettingsStore.current.tabTransitionMs.coerceIn(0, 600)
                     if (dur == 0) return@NavHost EnterTransition.None
                     val fromIdx = tabOrder[initialState.destination.route]
                     val toIdx = tabOrder[targetState.destination.route]
@@ -570,7 +619,7 @@ fun YtMusicRoot(
                     }
                 },
                 popExitTransition = {
-                    val dur = AppSettingsStore.current.tabTransitionMs.coerceIn(0, 600)
+                    val dur = if (perfProfile.disableAnimations) 0 else AppSettingsStore.current.tabTransitionMs.coerceIn(0, 600)
                     if (dur == 0) return@NavHost ExitTransition.None
                     val fromIdx = tabOrder[initialState.destination.route]
                     val toIdx = tabOrder[targetState.destination.route]
@@ -602,7 +651,7 @@ fun YtMusicRoot(
                                     runCatching { engine.ensureDownloadsPlaylist().id }.getOrNull()
                                 }
                                 if (dlId != null) {
-                                    navController.navigate(Routes.localPlaylist(dlId))
+                                    navigateDetailSafe(Routes.localPlaylist(dlId))
                                 }
                             }
                         },
@@ -615,22 +664,22 @@ fun YtMusicRoot(
                         onAddToPlaylist = ::openAddToPlaylist,
                         onDownloadTrack = ::downloadSingleTrack,
                         onRemoveDownload = ::removeDownloadedTrack,
-                        onOpenAlbum = { navController.navigate(Routes.album(it)) },
-                        onOpenArtist = { navController.navigate(Routes.artist(it)) },
-                        onOpenPlaylist = { navController.navigate(Routes.playlist(it)) }
+                        onOpenAlbum = { navigateDetailSafe(Routes.album(it)) },
+                        onOpenArtist = { navigateDetailSafe(Routes.artist(it)) },
+                        onOpenPlaylist = { navigateDetailSafe(Routes.playlist(it)) }
                     )
                 }
                 composable(Routes.LOGIN) {
                     GoogleLoginScreen(
                         engine = engine,
-                        onBack = { navController.popBackStack() },
+                        onBack = { popBackStackSafe() },
                         onSignedIn = { info ->
                             AppScreenCache.clearAuthCaches()
                             accountInfo = info
                             authVersion++
                             libraryRefreshTrigger++
                             toast("Sesión iniciada: ${info.name ?: "Google"}")
-                            navController.popBackStack()
+                            popBackStackSafe()
                         }
                     )
                 }
@@ -652,9 +701,9 @@ fun YtMusicRoot(
                         onAddToPlaylist = ::openAddToPlaylist,
                         onDownloadTrack = ::downloadSingleTrack,
                         onRemoveDownload = ::removeDownloadedTrack,
-                        onOpenAlbum = { navController.navigate(Routes.album(it)) },
-                        onOpenArtist = { navController.navigate(Routes.artist(it)) },
-                        onOpenPlaylist = { navController.navigate(Routes.playlist(it)) }
+                        onOpenAlbum = { navigateDetailSafe(Routes.album(it)) },
+                        onOpenArtist = { navigateDetailSafe(Routes.artist(it)) },
+                        onOpenPlaylist = { navigateDetailSafe(Routes.playlist(it)) }
                     )
                 }
                 composable(Routes.LIBRARY) {
@@ -666,7 +715,7 @@ fun YtMusicRoot(
                         refreshTrigger = libraryRefreshTrigger,
                         historyVersion = historyVersion,
                         retapTick = libraryRetapTick,
-                        onOpenLogin = { navController.navigate(Routes.LOGIN) },
+                        onOpenLogin = { navigateDetailSafe(Routes.LOGIN) },
                         onPlayTracks = { tracks, idx, shuf -> controller.playTracks(tracks, idx, shuf) },
                         onPlayNext = { controller.playNext(it); toast("Reproducir siguiente") },
                         onAddToQueue = {
@@ -677,9 +726,9 @@ fun YtMusicRoot(
                         onAddToPlaylist = ::openAddToPlaylist,
                         onDownloadTrack = ::downloadSingleTrack,
                         onRemoveDownload = ::removeDownloadedTrack,
-                        onOpenLocalPlaylist = { navController.navigate(Routes.localPlaylist(it)) },
-                        onOpenRemotePlaylist = { navController.navigate(Routes.playlist(it)) },
-                        onOpenArtist = { navController.navigate(Routes.artist(it)) },
+                        onOpenLocalPlaylist = { navigateDetailSafe(Routes.localPlaylist(it)) },
+                        onOpenRemotePlaylist = { navigateDetailSafe(Routes.playlist(it)) },
+                        onOpenArtist = { navigateDetailSafe(Routes.artist(it)) },
                         onToast = ::toast
                     )
                 }
@@ -707,7 +756,7 @@ fun YtMusicRoot(
                         engine = engine,
                         browseId = bid,
                         currentVideoId = playbackState.currentTrack?.videoId,
-                        onBack = { navController.popBackStack() },
+                        onBack = { popBackStackSafe() },
                         onPlayTracks = { tracks, idx, shuf -> controller.playTracks(tracks, idx, shuf) },
                         onPlayNext = { controller.playNext(it); toast("Reproducir siguiente") },
                         onAddToQueue = {
@@ -719,7 +768,7 @@ fun YtMusicRoot(
                         onDownloadTrack = ::downloadSingleTrack,
                         onDownloadTracks = ::downloadTrackBatch,
                         onRemoveDownload = ::removeDownloadedTrack,
-                        onOpenArtist = { navController.navigate(Routes.artist(it)) }
+                        onOpenArtist = { navigateDetailSafe(Routes.artist(it)) }
                     )
                 }
                 composable(
@@ -731,7 +780,7 @@ fun YtMusicRoot(
                         engine = engine,
                         browseId = bid,
                         currentVideoId = playbackState.currentTrack?.videoId,
-                        onBack = { navController.popBackStack() },
+                        onBack = { popBackStackSafe() },
                         onPlayTracks = { tracks, idx, shuf -> controller.playTracks(tracks, idx, shuf) },
                         onPlayTrack = { controller.playTrack(it, autoRadio = true) },
                         onPlayNext = { controller.playNext(it); toast("Reproducir siguiente") },
@@ -743,9 +792,9 @@ fun YtMusicRoot(
                         onAddToPlaylist = ::openAddToPlaylist,
                         onDownloadTrack = ::downloadSingleTrack,
                         onRemoveDownload = ::removeDownloadedTrack,
-                        onOpenAlbum = { navController.navigate(Routes.album(it)) },
-                        onOpenArtist = { navController.navigate(Routes.artist(it)) },
-                        onOpenPlaylist = { navController.navigate(Routes.playlist(it)) }
+                        onOpenAlbum = { navigateDetailSafe(Routes.album(it)) },
+                        onOpenArtist = { navigateDetailSafe(Routes.artist(it)) },
+                        onOpenPlaylist = { navigateDetailSafe(Routes.playlist(it)) }
                     )
                 }
                 composable(
@@ -759,7 +808,7 @@ fun YtMusicRoot(
                         localPlaylistId = null,
                         currentVideoId = playbackState.currentTrack?.videoId,
                         signedIn = accountInfo.signedIn,
-                        onBack = { navController.popBackStack() },
+                        onBack = { popBackStackSafe() },
                         onPlayTracks = { tracks, idx, shuf -> controller.playTracks(tracks, idx, shuf) },
                         onPlayNext = { controller.playNext(it); toast("Reproducir siguiente") },
                         onAddToQueue = {
@@ -771,7 +820,7 @@ fun YtMusicRoot(
                         onDownloadTrack = ::downloadSingleTrack,
                         onDownloadTracks = ::downloadTrackBatch,
                         onRemoveDownload = ::removeDownloadedTrack,
-                        onOpenArtist = { navController.navigate(Routes.artist(it)) },
+                        onOpenArtist = { navigateDetailSafe(Routes.artist(it)) },
                         onToast = ::toast
                     )
                 }
@@ -785,7 +834,7 @@ fun YtMusicRoot(
                         browseId = null,
                         localPlaylistId = id,
                         currentVideoId = playbackState.currentTrack?.videoId,
-                        onBack = { navController.popBackStack() },
+                        onBack = { popBackStackSafe() },
                         onPlayTracks = { tracks, idx, shuf -> controller.playTracks(tracks, idx, shuf) },
                         onPlayNext = { controller.playNext(it); toast("Reproducir siguiente") },
                         onAddToQueue = {
@@ -797,7 +846,7 @@ fun YtMusicRoot(
                         onDownloadTrack = ::downloadSingleTrack,
                         onDownloadTracks = ::downloadTrackBatch,
                         onRemoveDownload = ::removeDownloadedTrack,
-                        onOpenArtist = { navController.navigate(Routes.artist(it)) },
+                        onOpenArtist = { navigateDetailSafe(Routes.artist(it)) },
                         onToast = ::toast
                     )
                 }
@@ -824,7 +873,7 @@ fun YtMusicRoot(
                         settings = settings,
                         hazeState = if (settings.liquidGlassEnabled) mainHazeState else null,
                         animatedMediaSource = miniMotionSource,
-                        animatedCoverActive = !playerExpanded && playbackState.isPlaying && settings.animatedCoversEnabled,
+                        animatedCoverActive = !playerExpanded && playbackState.isPlaying && settings.animatedCoversEnabled && perfProfile.allowAnimatedCovers,
                         onClick = { dismissActiveInputFocus(); playerExpanded = true },
                         onTogglePlayPause = controller::togglePlayPause,
                         onSkipNext = controller::skipNext,
@@ -879,8 +928,8 @@ fun YtMusicRoot(
         // Fullscreen Player Overlay (pure slide avoids Haze RenderEffect alpha-flicker)
         AnimatedVisibility(
             visible = playerExpanded && playbackState.currentTrack != null,
-            enter = slideInVertically(tween(280, easing = FastOutSlowInEasing)) { it },
-            exit = slideOutVertically(tween(230, easing = FastOutSlowInEasing)) { it }
+            enter = if (perfProfile.disableAnimations) EnterTransition.None else slideInVertically(tween(280, easing = FastOutSlowInEasing)) { it },
+            exit = if (perfProfile.disableAnimations) ExitTransition.None else slideOutVertically(tween(230, easing = FastOutSlowInEasing)) { it }
         ) {
             FullPlayerScreen(
                 engine = engine,
@@ -915,8 +964,9 @@ fun YtMusicRoot(
                 onMoveQueueItem = controller::moveQueueItem,
                 onMoveQueueItemToPlayNext = controller::moveTrackToPlayNext,
                 onToggleLikeTrack = ::toggleLikeTrack,
-                onOpenAlbum = { navController.navigate(Routes.album(it)) },
-                onOpenArtist = { navController.navigate(Routes.artist(it)) },
+                onSelectAudioOutput = controller::setPreferredAudioOutputDevice,
+                onOpenAlbum = { navigateDetailSafe(Routes.album(it)) },
+                onOpenArtist = { navigateDetailSafe(Routes.artist(it)) },
                 onToast = ::toast
             )
         }
@@ -927,7 +977,7 @@ fun YtMusicRoot(
                 onDismiss = { showAccountDialog = false },
                 onSignInClick = {
                     showAccountDialog = false
-                    navController.navigate(Routes.LOGIN)
+                    navigateDetailSafe(Routes.LOGIN)
                 },
                 onSignOutClick = {
                     showAccountDialog = false
@@ -1148,6 +1198,53 @@ fun YtMusicRoot(
             }
         }
 
+        // Short post-update "What's New" dialog (shown once on launch after upgrading, never on fresh install)
+        if (showPostUpdateWhatsNew && autoUpdateInfo == null) {
+            val onAccentText = if (settings.visualStyle == VisualStyle.MATERIAL_YOU) {
+                LocalCoverPalette.current?.onPrimary ?: Color(0xFF101218)
+            } else {
+                Color.White
+            }
+            val summaryBlocks = remember { AppUpdater.currentVersionShortSummaryBlocks() }
+            AdaptiveInTreeDialog(
+                onDismissRequest = {
+                    showPostUpdateWhatsNew = false
+                    AppSettingsStore.update { it.copy(lastSeenAppVersion = BuildConfig.VERSION_NAME) }
+                },
+                title = "Qué hay de nuevo en v${BuildConfig.VERSION_NAME}",
+                subtitle = "Resumen rápido de esta actualización",
+                confirmButton = {
+                    Button(
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = com.ytmusic.rust.ui.theme.YtRed,
+                            contentColor = onAccentText
+                        ),
+                        shape = CircleShape,
+                        onClick = {
+                            showPostUpdateWhatsNew = false
+                            AppSettingsStore.update { it.copy(lastSeenAppVersion = BuildConfig.VERSION_NAME) }
+                        }
+                    ) {
+                        Text("Entendido", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    FormattedReleaseNotes(blocks = summaryBlocks)
+                }
+                Text(
+                    text = "Puedes ver el listado completo en Ajustes → Acerca de → Novedades de esta versión.",
+                    color = YtTextSecondary,
+                    fontSize = 11.5.sp
+                )
+            }
+        }
+
         // Global In-Tree Track Action Sheet (3-dot menu for Home, Search, Library, Playlists, Albums, Artists)
         AdaptiveTrackActionSheet(
             request = activeTrackSheet,
@@ -1159,6 +1256,7 @@ fun YtMusicRoot(
         rootModalPortal.entries.forEach { (_, overlay) ->
             overlay()
         }
+    }
     }
     }
     }

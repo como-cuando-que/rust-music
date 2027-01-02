@@ -11,6 +11,8 @@ const DOWNLOADS_PLAYLIST_KIND: &str = "DOWNLOADS";
 const DOWNLOADS_PLAYLIST_NAME: &str = "Descargas";
 const ARTWORK_HIT_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const ARTWORK_MISS_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+const STUDIO_HIT_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const STUDIO_MISS_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
 pub struct Storage {
     conn: Mutex<Connection>,
@@ -124,6 +126,7 @@ fn row_to_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
     let thumbnail_url: Option<String> = row.get(8)?;
     let artists_json: Option<String> = row.get(9)?;
     let is_explicit_int: i64 = row.get(10)?;
+    let is_video_int: i64 = row.get(11).unwrap_or(0);
 
     let artists = deserialize_artists(artists_json, &artist_display, artist_browse_id);
 
@@ -138,21 +141,22 @@ fn row_to_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
         duration_ms: duration_ms.map(|v| v as u64),
         thumbnail_url,
         is_explicit: is_explicit_int != 0,
+        is_video: is_video_int != 0,
     })
 }
 
 fn row_to_downloaded_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadedTrack> {
     let track = row_to_track(row)?;
-    let origin_str: String = row.get(11)?;
-    let status_str: String = row.get(12)?;
-    let file_path: Option<String> = row.get(13)?;
-    let cover_path: Option<String> = row.get(14)?;
-    let mime_type: Option<String> = row.get(15)?;
-    let bitrate: i64 = row.get(16)?;
-    let file_size_bytes: i64 = row.get(17)?;
-    let downloaded_at: i64 = row.get(18)?;
-    let animated_cover_path: Option<String> = row.get(19)?;
-    let has_lyrics_int: i64 = row.get(20)?;
+    let origin_str: String = row.get(12)?;
+    let status_str: String = row.get(13)?;
+    let file_path: Option<String> = row.get(14)?;
+    let cover_path: Option<String> = row.get(15)?;
+    let mime_type: Option<String> = row.get(16)?;
+    let bitrate: i64 = row.get(17)?;
+    let file_size_bytes: i64 = row.get(18)?;
+    let downloaded_at: i64 = row.get(19)?;
+    let animated_cover_path: Option<String> = row.get(20)?;
+    let has_lyrics_int: i64 = row.get(21)?;
 
     Ok(DownloadedTrack {
         track,
@@ -239,8 +243,8 @@ fn insert_track_into_playlist_locked(
         "INSERT OR IGNORE INTO playlist_tracks (
             playlist_id, video_id, position, title, artist_display, artist_browse_id,
             artists_json, album_title, album_browse_id, duration_text, duration_ms,
-            thumbnail_url, is_explicit, added_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            thumbnail_url, is_explicit, is_video, added_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             playlist_id,
             track.video_id,
@@ -255,6 +259,7 @@ fn insert_track_into_playlist_locked(
             track.duration_ms.map(|v| v as i64),
             track.thumbnail_url,
             if track.is_explicit { 1i64 } else { 0i64 },
+            if track.is_video { 1i64 } else { 0i64 },
             now_ms(),
         ],
     )
@@ -370,6 +375,12 @@ impl Storage {
                 fetched_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS studio_track_map (
+                source_video_id TEXT PRIMARY KEY,
+                resolved_json TEXT,
+                updated_at INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS search_history (
                 query TEXT PRIMARY KEY,
                 searched_at INTEGER NOT NULL
@@ -389,11 +400,13 @@ impl Storage {
         )
         .map_err(map_err)?;
 
-        // Non-destructive migrations for databases created on v0.1-v0.3
+        // Non-destructive migrations for databases created on v0.1-v0.5
         for tbl in ["liked_tracks", "play_history", "playlist_tracks"] {
             ensure_column(&conn, tbl, "artists_json", "TEXT")?;
             ensure_column(&conn, tbl, "is_explicit", "INTEGER NOT NULL DEFAULT 0")?;
+            ensure_column(&conn, tbl, "is_video", "INTEGER NOT NULL DEFAULT 0")?;
         }
+        ensure_column(&conn, "downloaded_tracks", "is_video", "INTEGER NOT NULL DEFAULT 0")?;
         ensure_column(&conn, "local_playlists", "system_kind", "TEXT")?;
         ensure_column(&conn, "downloaded_tracks", "animated_cover_path", "TEXT")?;
         ensure_column(&conn, "downloaded_tracks", "has_lyrics", "INTEGER NOT NULL DEFAULT 0")?;
@@ -443,8 +456,8 @@ impl Storage {
                 "INSERT INTO liked_tracks (
                     video_id, title, artist_display, artist_browse_id, artists_json,
                     album_title, album_browse_id, duration_text, duration_ms,
-                    thumbnail_url, is_explicit, liked_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    thumbnail_url, is_explicit, is_video, liked_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     track.video_id,
                     track.title,
@@ -457,6 +470,7 @@ impl Storage {
                     track.duration_ms.map(|v| v as i64),
                     track.thumbnail_url,
                     if track.is_explicit { 1i64 } else { 0i64 },
+                    if track.is_video { 1i64 } else { 0i64 },
                     now_ms(),
                 ],
             )
@@ -471,7 +485,7 @@ impl Storage {
             .prepare(
                 "SELECT video_id, title, artist_display, artist_browse_id,
                         album_title, album_browse_id, duration_text, duration_ms,
-                        thumbnail_url, artists_json, is_explicit
+                        thumbnail_url, artists_json, is_explicit, is_video
                  FROM liked_tracks ORDER BY liked_at DESC",
             )
             .map_err(map_err)?;
@@ -492,8 +506,8 @@ impl Storage {
                 "INSERT OR IGNORE INTO liked_tracks (
                     video_id, title, artist_display, artist_browse_id, artists_json,
                     album_title, album_browse_id, duration_text, duration_ms,
-                    thumbnail_url, is_explicit, liked_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    thumbnail_url, is_explicit, is_video, liked_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     track.video_id,
                     track.title,
@@ -506,6 +520,7 @@ impl Storage {
                     track.duration_ms.map(|v| v as i64),
                     track.thumbnail_url,
                     if track.is_explicit { 1i64 } else { 0i64 },
+                    if track.is_video { 1i64 } else { 0i64 },
                     base_ts - (idx as i64 * 1000),
                 ],
             )
@@ -525,8 +540,8 @@ impl Storage {
             "INSERT INTO play_history (
                 video_id, title, artist_display, artist_browse_id, artists_json,
                 album_title, album_browse_id, duration_text, duration_ms,
-                thumbnail_url, is_explicit, played_at, play_count
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1)
+                thumbnail_url, is_explicit, is_video, played_at, play_count
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1)
             ON CONFLICT(video_id) DO UPDATE SET
                 title = excluded.title,
                 artist_display = excluded.artist_display,
@@ -538,6 +553,7 @@ impl Storage {
                 duration_ms = COALESCE(excluded.duration_ms, play_history.duration_ms),
                 thumbnail_url = COALESCE(excluded.thumbnail_url, play_history.thumbnail_url),
                 is_explicit = MAX(play_history.is_explicit, excluded.is_explicit),
+                is_video = excluded.is_video,
                 played_at = excluded.played_at,
                 play_count = play_history.play_count + 1",
             params![
@@ -552,6 +568,7 @@ impl Storage {
                 track.duration_ms.map(|v| v as i64),
                 track.thumbnail_url,
                 if track.is_explicit { 1i64 } else { 0i64 },
+                if track.is_video { 1i64 } else { 0i64 },
                 now_ms(),
             ],
         )
@@ -565,7 +582,7 @@ impl Storage {
             .prepare(
                 "SELECT video_id, title, artist_display, artist_browse_id,
                         album_title, album_browse_id, duration_text, duration_ms,
-                        thumbnail_url, artists_json, is_explicit
+                        thumbnail_url, artists_json, is_explicit, is_video
                  FROM play_history ORDER BY played_at DESC LIMIT ?1",
             )
             .map_err(map_err)?;
@@ -581,7 +598,7 @@ impl Storage {
             .prepare(
                 "SELECT video_id, title, artist_display, artist_browse_id,
                         album_title, album_browse_id, duration_text, duration_ms,
-                        thumbnail_url, artists_json, is_explicit
+                        thumbnail_url, artists_json, is_explicit, is_video
                  FROM play_history
                  ORDER BY play_count DESC, played_at DESC
                  LIMIT ?1",
@@ -764,7 +781,7 @@ impl Storage {
             .prepare(
                 "SELECT video_id, title, artist_display, artist_browse_id,
                         album_title, album_browse_id, duration_text, duration_ms,
-                        thumbnail_url, artists_json, is_explicit
+                        thumbnail_url, artists_json, is_explicit, is_video
                  FROM playlist_tracks
                  WHERE playlist_id = ?1
                  ORDER BY position ASC",
@@ -807,7 +824,7 @@ impl Storage {
             .query_row(
                 "SELECT video_id, title, artist_display, artist_browse_id,
                         album_title, album_browse_id, duration_text, duration_ms,
-                        thumbnail_url, artists_json, is_explicit,
+                        thumbnail_url, artists_json, is_explicit, is_video,
                         origin, status, file_path, cover_path, mime_type,
                         bitrate, file_size_bytes, downloaded_at,
                         animated_cover_path, has_lyrics
@@ -853,10 +870,10 @@ impl Storage {
             "INSERT INTO downloaded_tracks (
                 video_id, title, artist_display, artist_browse_id, artists_json,
                 album_title, album_browse_id, duration_text, duration_ms,
-                thumbnail_url, is_explicit, origin, status,
+                thumbnail_url, is_explicit, is_video, origin, status,
                 file_path, cover_path, mime_type, bitrate, file_size_bytes, downloaded_at,
                 animated_cover_path, has_lyrics
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'QUEUED', NULL, NULL, NULL, 0, 0, ?13, NULL, 0)",
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'QUEUED', NULL, NULL, NULL, 0, 0, ?14, NULL, 0)",
             params![
                 track.video_id,
                 track.title,
@@ -869,6 +886,7 @@ impl Storage {
                 track.duration_ms.map(|v| v as i64),
                 track.thumbnail_url,
                 if track.is_explicit { 1i64 } else { 0i64 },
+                if track.is_video { 1i64 } else { 0i64 },
                 origin_to_str(origin),
                 ts,
             ],
@@ -999,7 +1017,7 @@ impl Storage {
         conn.query_row(
             "SELECT video_id, title, artist_display, artist_browse_id,
                     album_title, album_browse_id, duration_text, duration_ms,
-                    thumbnail_url, artists_json, is_explicit,
+                    thumbnail_url, artists_json, is_explicit, is_video,
                     origin, status, file_path, cover_path, mime_type,
                     bitrate, file_size_bytes, downloaded_at,
                     animated_cover_path, has_lyrics
@@ -1017,7 +1035,7 @@ impl Storage {
             .prepare(
                 "SELECT video_id, title, artist_display, artist_browse_id,
                         album_title, album_browse_id, duration_text, duration_ms,
-                        thumbnail_url, artists_json, is_explicit,
+                        thumbnail_url, artists_json, is_explicit, is_video,
                         origin, status, file_path, cover_path, mime_type,
                         bitrate, file_size_bytes, downloaded_at,
                         animated_cover_path, has_lyrics
@@ -1037,7 +1055,7 @@ impl Storage {
             .query_row(
                 "SELECT video_id, title, artist_display, artist_browse_id,
                         album_title, album_browse_id, duration_text, duration_ms,
-                        thumbnail_url, artists_json, is_explicit,
+                        thumbnail_url, artists_json, is_explicit, is_video,
                         origin, status, file_path, cover_path, mime_type,
                         bitrate, file_size_bytes, downloaded_at,
                         animated_cover_path, has_lyrics
@@ -1105,7 +1123,7 @@ impl Storage {
         let query = if include_manual {
             "SELECT video_id, title, artist_display, artist_browse_id,
                     album_title, album_browse_id, duration_text, duration_ms,
-                    thumbnail_url, artists_json, is_explicit,
+                    thumbnail_url, artists_json, is_explicit, is_video,
                     origin, status, file_path, cover_path, mime_type,
                     bitrate, file_size_bytes, downloaded_at,
                     animated_cover_path, has_lyrics
@@ -1113,7 +1131,7 @@ impl Storage {
         } else {
             "SELECT video_id, title, artist_display, artist_browse_id,
                     album_title, album_browse_id, duration_text, duration_ms,
-                    thumbnail_url, artists_json, is_explicit,
+                    thumbnail_url, artists_json, is_explicit, is_video,
                     origin, status, file_path, cover_path, mime_type,
                     bitrate, file_size_bytes, downloaded_at,
                     animated_cover_path, has_lyrics
@@ -1172,6 +1190,68 @@ impl Storage {
         }
 
         Ok(removed)
+    }
+
+    // --- Studio Track Resolution SQLite Cache ---
+
+    pub fn get_studio_track_cache(
+        &self,
+        source_video_id: &str,
+    ) -> Result<Option<Option<Track>>, YtMusicError> {
+        let conn = self.conn.lock();
+        let row: Option<(Option<String>, i64)> = conn
+            .query_row(
+                "SELECT resolved_json, updated_at FROM studio_track_map WHERE source_video_id = ?1",
+                params![source_video_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(map_err)?;
+        let Some((raw_json, updated_at)) = row else {
+            return Ok(None);
+        };
+        let is_hit = raw_json.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
+        let ttl = if is_hit {
+            STUDIO_HIT_TTL_MS
+        } else {
+            STUDIO_MISS_TTL_MS
+        };
+        if now_ms() - updated_at > ttl {
+            return Ok(None);
+        }
+        if let Some(s) = raw_json.filter(|x| !x.is_empty()) {
+            match serde_json::from_str::<Track>(&s) {
+                Ok(tr) => Ok(Some(Some(tr))),
+                Err(_) => Ok(None),
+            }
+        } else {
+            Ok(Some(None))
+        }
+    }
+
+    pub fn save_studio_track_cache(
+        &self,
+        source_video_id: &str,
+        resolved: Option<&Track>,
+    ) -> Result<(), YtMusicError> {
+        let raw_json = match resolved {
+            Some(tr) => Some(
+                serde_json::to_string(tr)
+                    .map_err(|e| YtMusicError::Storage(format!("Serialize studio track: {e}")))?,
+            ),
+            None => None,
+        };
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO studio_track_map (source_video_id, resolved_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(source_video_id) DO UPDATE SET
+                 resolved_json = excluded.resolved_json,
+                 updated_at = excluded.updated_at",
+            params![source_video_id, raw_json, now_ms()],
+        )
+        .map_err(map_err)?;
+        Ok(())
     }
 
     // --- Animated Artwork SQLite Cache ---
@@ -1363,6 +1443,7 @@ mod tests {
             duration_ms: Some(338_000),
             thumbnail_url: Some("https://example.com/art.jpg".to_string()),
             is_explicit: true,
+            is_video: false,
         }
     }
 
@@ -1551,5 +1632,27 @@ mod tests {
         // Manual removal deletes offline lyrics
         st.remove_downloaded_track("vid_manual").unwrap();
         assert!(st.get_offline_lyrics("vid_manual").unwrap().is_none());
+    }
+
+    #[test]
+    fn test_studio_track_cache_and_is_video_persistence() {
+        let st = Storage::open(":memory:").unwrap();
+        let mut omv = sample_track("omv_99", "Song (Official Video)");
+        omv.is_video = true;
+        let studio = sample_track("atv_99", "Song");
+
+        assert!(st.toggle_like(&omv).unwrap());
+        let liked = st.get_liked_tracks().unwrap();
+        assert!(liked[0].is_video);
+
+        assert!(st.get_studio_track_cache("omv_99").unwrap().is_none());
+        st.save_studio_track_cache("omv_99", Some(&studio)).unwrap();
+        let hit = st.get_studio_track_cache("omv_99").unwrap().unwrap().unwrap();
+        assert_eq!(hit.video_id, "atv_99");
+        assert!(!hit.is_video);
+
+        st.save_studio_track_cache("omv_miss", None).unwrap();
+        let miss = st.get_studio_track_cache("omv_miss").unwrap();
+        assert_eq!(miss, Some(None));
     }
 }

@@ -28,10 +28,11 @@ class YtMusicApp : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
+        val lowRam = com.ytmusic.rust.data.DevicePerformance.isLowRamHardware(this)
         return ImageLoader.Builder(this)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(if (lowRam) 0.15 else 0.25)
                     .build()
             }
             .diskCache {

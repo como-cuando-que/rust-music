@@ -199,6 +199,7 @@ mod tests {
             duration_ms: None,
             thumbnail_url: None,
             is_explicit: false,
+            is_video: false,
         }
     }
 

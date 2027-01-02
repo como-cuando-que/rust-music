@@ -78,11 +78,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import android.os.SystemClock
 import dev.chrisbanes.haze.HazeState
 import java.util.UUID
 import androidx.compose.ui.Alignment
@@ -197,6 +199,21 @@ private fun looksLikeMetaOrCount(seg: String): Boolean {
     return false
 }
 
+@Composable
+fun rememberDebouncedClick(delayMs: Long = 400L, onClick: () -> Unit): () -> Unit {
+    val latestOnClick by rememberUpdatedState(onClick)
+    var lastClickMs by remember { mutableLongStateOf(0L) }
+    return remember(delayMs) {
+        {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastClickMs >= delayMs) {
+                lastClickMs = now
+                latestOnClick()
+            }
+        }
+    }
+}
+
 fun BrowseCard.toTrack(): Track? {
     val vid = videoId ?: return null
     val segments = subtitle.split("•").map { it.trim() }.filter { it.isNotEmpty() }
@@ -215,7 +232,8 @@ fun BrowseCard.toTrack(): Track? {
         durationText = resolvedDurationText,
         durationMs = resolvedDurationText?.let { parseDurationMs(it) },
         thumbnailUrl = thumbnailUrl,
-        isExplicit = false
+        isExplicit = false,
+        isVideo = kind == ItemKind.VIDEO
     )
 }
 
@@ -533,10 +551,12 @@ fun CarouselCardItem(
     val imageHeight = 148.dp
     val imageWidth = if (card.kind == ItemKind.VIDEO) 210.dp else 148.dp
 
+    val debouncedClick = rememberDebouncedClick(delayMs = 400L, onClick = onClick)
+
     Column(
         modifier = modifier
             .width(imageWidth)
-            .clickable(onClick = onClick)
+            .clickable(onClick = debouncedClick)
     ) {
         Box(
             modifier = Modifier

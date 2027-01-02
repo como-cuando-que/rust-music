@@ -1,8 +1,11 @@
 package com.ytmusic.rust.playback
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Bundle
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -12,12 +15,19 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import com.ytmusic.rust.MainActivity
 import com.ytmusic.rust.YtMusicApp
 import com.ytmusic.rust.data.PlaybackSessionStore
@@ -64,12 +74,27 @@ class PlaybackService : MediaSessionService() {
         )
             .setLoadErrorHandlingPolicy(errorPolicy)
 
-        val player = ExoPlayer.Builder(this)
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(GaplessSilenceTrimAudioProcessor()))
+                    .build()
+            }
+        }
+
+        val player = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setPauseAtEndOfMediaItems(false)
             .build()
 
         player.addListener(object : Player.Listener {
@@ -103,8 +128,48 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val sessionCallback = object : MediaSession.Callback {
+            override fun onConnect(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo
+            ): MediaSession.ConnectionResult {
+                val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                    .buildUpon()
+                    .add(SessionCommand(ACTION_SET_AUDIO_OUTPUT_DEVICE, Bundle.EMPTY))
+                    .build()
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(commands)
+                    .build()
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                customCommand: SessionCommand,
+                args: Bundle
+            ): ListenableFuture<SessionResult> {
+                if (customCommand.customAction == ACTION_SET_AUDIO_OUTPUT_DEVICE) {
+                    val deviceId = args.getInt(EXTRA_DEVICE_ID, -1)
+                    val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    val targetDevice = if (deviceId >= 0 && am != null) {
+                        am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                            .firstOrNull { it.id == deviceId }
+                    } else {
+                        null
+                    }
+                    runCatching {
+                        player.setPreferredAudioDevice(targetDevice)
+                        AudioOutputManager.setSelectedDeviceId(targetDevice?.id)
+                    }
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                return super.onCustomCommand(session, controller, customCommand, args)
+            }
+        }
+
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
+            .setCallback(sessionCallback)
             .build()
     }
 
@@ -144,6 +209,8 @@ class PlaybackService : MediaSessionService() {
 
     companion object {
         const val SCHEME_YTMUSIC = "ytmusic"
+        const val ACTION_SET_AUDIO_OUTPUT_DEVICE = "com.rustmusic.app.SET_AUDIO_OUTPUT_DEVICE"
+        const val EXTRA_DEVICE_ID = "device_id"
         private const val TAG = "YtMusicPlayback"
 
         fun streamUri(videoId: String): Uri = Uri.parse("$SCHEME_YTMUSIC://$videoId")

@@ -12,8 +12,8 @@ android {
         applicationId = "com.rustmusic.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.5.2"
+        versionCode = 10
+        versionName = "0.6.0"
         buildConfigField("String", "GITHUB_REPO", "\"como-cuando-que/rust-music\"")
         buildConfigField("String", "APP_AUTHOR", "\"como-cuando-que (@como-cuando-que)\"")
 

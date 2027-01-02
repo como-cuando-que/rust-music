@@ -506,6 +506,18 @@ fn parse_responsive_track(
         .collect::<Vec<_>>()
         .join(", ");
 
+    let vtype = col0
+        .pointer("/runs/0/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+        .or_else(|| {
+            item.pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+        })
+        .or_else(|| {
+            item.pointer("/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+        })
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let is_video = vtype.contains("OMV") || vtype.contains("UGC");
+
     let duration_ms = duration_text.as_deref().and_then(parse_duration_ms);
     let thumbnail_url = best_thumbnail(item).or_else(|| fallback_thumb.map(|s| s.to_string()));
 
@@ -520,6 +532,7 @@ fn parse_responsive_track(
         duration_ms,
         thumbnail_url,
         is_explicit: has_explicit_badge(item),
+        is_video,
     })
 }
 
@@ -897,7 +910,7 @@ fn is_top_result_shelf_title(title: &str) -> bool {
     lower.contains("resultado principal") || lower.contains("top result") || lower.contains("mejor resultado")
 }
 
-fn normalize_for_match(input: &str) -> String {
+pub fn normalize_for_match(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut prev_space = true;
     for ch in input.chars() {
@@ -1539,6 +1552,12 @@ pub fn parse_next_radio(json: &Value) -> Vec<Track> {
         let duration_ms = duration_text.as_deref().and_then(parse_duration_ms);
         let thumbnail_url = best_thumbnail(p);
 
+        let vtype = p
+            .pointer("/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let is_video = vtype.contains("OMV") || vtype.contains("UGC");
+
         tracks.push(Track {
             video_id: video_id.to_string(),
             title,
@@ -1550,6 +1569,7 @@ pub fn parse_next_radio(json: &Value) -> Vec<Track> {
             duration_ms,
             thumbnail_url,
             is_explicit: has_explicit_badge(p),
+            is_video,
         });
     }
     tracks
@@ -1676,9 +1696,315 @@ pub fn parse_remote_history(json: &Value) -> Vec<Track> {
     out
 }
 
+pub fn looks_like_video_title(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    const MARKERS: &[&str] = &[
+        "official video",
+        "official music video",
+        "music video",
+        "video oficial",
+        "vídeo oficial",
+        "videoclip",
+        "official visualizer",
+        "visualizer",
+        "video musical",
+        "vídeo musical",
+        "(video)",
+        "[video]",
+    ];
+    MARKERS.iter().any(|m| lower.contains(m))
+}
+
+fn extract_card_artist_name(card: &BrowseCard) -> String {
+    let skip = [
+        "canción", "cancion", "song", "vídeo", "video", "videoclip", "music video",
+        "sencillo", "single", "ep", "álbum", "album", "artista", "artist", "perfil", "profile",
+    ];
+    for seg in card.subtitle.split('•').map(str::trim) {
+        let lower = seg.to_lowercase();
+        if seg.is_empty()
+            || skip.contains(&lower.as_str())
+            || looks_like_duration(seg)
+            || looks_like_year(seg)
+            || lower.contains("reproduccion")
+            || lower.contains("views")
+            || lower.contains("plays")
+        {
+            continue;
+        }
+        return seg.to_string();
+    }
+    String::new()
+}
+
+pub fn pick_best_studio_candidate(
+    source: &Track,
+    candidates: &[BrowseCard],
+    expected_album_id: Option<&str>,
+    expected_album_title: Option<&str>,
+) -> Option<Track> {
+    let src_clean = crate::innertube::lyrics::clean_title(&source.title);
+    let src_norm = normalize_for_match(&src_clean);
+    if src_norm.is_empty() {
+        return None;
+    }
+    let src_title_full_norm = normalize_for_match(&source.title);
+    let src_tokens: Vec<&str> = src_norm.split_whitespace().collect();
+
+    let src_primary_artist = source
+        .artists
+        .first()
+        .map(|a| a.name.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&source.artist_display);
+    let src_primary_artist_clean = crate::innertube::lyrics::primary_artist_name(src_primary_artist);
+    let src_artist_norm = normalize_for_match(&src_primary_artist_clean);
+    let src_artist_id = source.artists.first().and_then(|a| a.browse_id.as_deref());
+    let src_artist_tokens: Vec<&str> = src_artist_norm.split_whitespace().collect();
+
+    let norm_expected_album = expected_album_title
+        .map(normalize_for_match)
+        .filter(|s| !s.is_empty());
+
+    const VARIANT_MARKERS: &[&str] = &[
+        "live",
+        "en vivo",
+        "remix",
+        "acoustic",
+        "acustico",
+        "cover",
+        "karaoke",
+        "instrumental",
+        "sped up",
+        "slowed",
+        "nightcore",
+        "tribute",
+        "tributo",
+        "8d",
+        "unplugged",
+        "demo",
+        "orchestral",
+        "piano version",
+        "lofi",
+        "lo fi",
+    ];
+
+    let mut best: Option<(i32, Track)> = None;
+
+    for card in candidates {
+        if card.kind != ItemKind::Song {
+            continue;
+        }
+        let Some(ref cand_vid) = card.video_id else {
+            continue;
+        };
+        if cand_vid.trim().is_empty() || cand_vid == &source.video_id {
+            continue;
+        }
+
+        let cand_clean = crate::innertube::lyrics::clean_title(&card.title);
+        let cand_norm = normalize_for_match(&cand_clean);
+        if cand_norm.is_empty() {
+            continue;
+        }
+        let cand_title_full_norm = normalize_for_match(&card.title);
+
+        // Strictly reject variant mismatches unless the source itself requested that variant
+        let mut variant_mismatch = false;
+        for &marker in VARIANT_MARKERS {
+            let cand_has = cand_title_full_norm.split_whitespace().any(|w| w == marker)
+                || (marker.contains(' ') && cand_title_full_norm.contains(marker));
+            if cand_has {
+                let src_has = src_title_full_norm.split_whitespace().any(|w| w == marker)
+                    || (marker.contains(' ') && src_title_full_norm.contains(marker));
+                if !src_has {
+                    variant_mismatch = true;
+                    break;
+                }
+            }
+        }
+        if variant_mismatch {
+            continue;
+        }
+
+        // Strict title matching
+        let title_score = if cand_norm == src_norm {
+            120
+        } else {
+            let cand_tokens: Vec<&str> = cand_norm.split_whitespace().collect();
+            let all_src_in_cand = !src_tokens.is_empty()
+                && src_tokens.iter().all(|t| cand_tokens.contains(t));
+            let all_cand_in_src = !cand_tokens.is_empty()
+                && cand_tokens.iter().all(|t| src_tokens.contains(t));
+            let len_ratio = cand_norm.len().min(src_norm.len()) as f32
+                / cand_norm.len().max(src_norm.len()).max(1) as f32;
+            if (all_src_in_cand || all_cand_in_src) && len_ratio >= 0.72 {
+                85
+            } else {
+                continue;
+            }
+        };
+
+        // Strict artist matching
+        let cand_artist = extract_card_artist_name(card);
+        let cand_artist_norm = normalize_for_match(&crate::innertube::lyrics::primary_artist_name(&cand_artist));
+        let cand_sub_norm = normalize_for_match(&card.subtitle);
+        let id_match = match (src_artist_id, card.artist_browse_id.as_deref()) {
+            (Some(sa), Some(ca)) if !sa.is_empty() && !ca.is_empty() => sa == ca,
+            _ => false,
+        };
+        let artist_match = id_match
+            || src_artist_norm.is_empty()
+            || cand_artist_norm == src_artist_norm
+            || cand_sub_norm.contains(&src_artist_norm)
+            || (!src_artist_tokens.is_empty()
+                && src_artist_tokens
+                    .iter()
+                    .all(|t| cand_sub_norm.split_whitespace().any(|w| w == *t)));
+        if !artist_match {
+            continue;
+        }
+
+        // Duration guard: music videos may be up to 120s longer (intros/outros/skits),
+        // studio track should not exceed video duration by > 25s
+        let cand_dur_text = card.duration_text.clone().or_else(|| {
+            card.subtitle
+                .split('•')
+                .map(str::trim)
+                .find(|s| looks_like_duration(s))
+                .map(str::to_string)
+        });
+        let cand_dur_ms = cand_dur_text.as_deref().and_then(parse_duration_ms);
+        let mut dur_score = 0;
+        if let (Some(src_ms), Some(c_ms)) = (source.duration_ms, cand_dur_ms) {
+            if src_ms >= 120_000 && c_ms < 45_000 {
+                continue;
+            }
+            if c_ms > src_ms.saturating_add(25_000) {
+                continue;
+            }
+            if src_ms > c_ms.saturating_add(120_000) {
+                continue;
+            }
+            let diff = src_ms.abs_diff(c_ms);
+            dur_score = if diff <= 8_000 {
+                40
+            } else if diff <= 25_000 {
+                20
+            } else {
+                0
+            };
+        }
+
+        let mut score = title_score + dur_score;
+        if id_match {
+            score += 45;
+        }
+        if let Some(ref exp_alb) = norm_expected_album {
+            if cand_sub_norm.contains(exp_alb) {
+                score += 60;
+            }
+        }
+        if cand_norm == src_norm && source.album_browse_id.is_some() && expected_album_id.is_some() {
+            score += 10;
+        }
+
+        let resolved_artist_display = if !cand_artist.is_empty() {
+            cand_artist.clone()
+        } else {
+            source.artist_display.clone()
+        };
+        let resolved_artists = if !cand_artist.is_empty() {
+            vec![ArtistRef {
+                name: cand_artist,
+                browse_id: card.artist_browse_id.clone().or_else(|| src_artist_id.map(str::to_string)),
+            }]
+        } else {
+            source.artists.clone()
+        };
+
+        let track = Track {
+            video_id: cand_vid.clone(),
+            title: card.title.clone(),
+            artists: resolved_artists,
+            artist_display: resolved_artist_display,
+            album_title: source.album_title.clone(),
+            album_browse_id: source.album_browse_id.clone().or_else(|| expected_album_id.map(str::to_string)),
+            duration_text: cand_dur_text.or_else(|| source.duration_text.clone()),
+            duration_ms: cand_dur_ms.or(source.duration_ms),
+            thumbnail_url: card.thumbnail_url.clone().or_else(|| source.thumbnail_url.clone()),
+            is_explicit: source.is_explicit,
+            is_video: false,
+        };
+
+        if best.as_ref().map(|(bs, _)| score > *bs).unwrap_or(true) {
+            best = Some((score, track));
+        }
+    }
+
+    best.map(|(_, tr)| tr)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_looks_like_video_title_and_pick_studio() {
+        assert!(looks_like_video_title("Blinding Lights (Official Video)"));
+        assert!(looks_like_video_title("Song Name [Video Oficial]"));
+        assert!(looks_like_video_title("Track (Official Music Video)"));
+        assert!(!looks_like_video_title("Blinding Lights"));
+        assert!(!looks_like_video_title("Normal Song (Part 2)"));
+
+        let source = Track {
+            video_id: "omv_123".to_string(),
+            title: "Blinding Lights (Official Video)".to_string(),
+            artists: vec![ArtistRef {
+                name: "The Weeknd".to_string(),
+                browse_id: Some("UC_weeknd".to_string()),
+            }],
+            artist_display: "The Weeknd".to_string(),
+            album_title: None,
+            album_browse_id: None,
+            duration_text: Some("4:22".to_string()),
+            duration_ms: Some(262_000),
+            thumbnail_url: None,
+            is_explicit: false,
+            is_video: true,
+        };
+
+        let mk_card = |kind: ItemKind, vid: &str, title: &str, sub: &str, dur: &str, aid: Option<&str>| BrowseCard {
+            kind,
+            title: title.to_string(),
+            subtitle: sub.to_string(),
+            video_id: Some(vid.to_string()),
+            browse_id: None,
+            playlist_id: None,
+            thumbnail_url: None,
+            duration_text: Some(dur.to_string()),
+            artist_browse_id: aid.map(str::to_string),
+        };
+
+        let candidates = vec![
+            mk_card(ItemKind::Video, "omv_123", "Blinding Lights (Official Video)", "Vídeo • The Weeknd • 4:22", "4:22", Some("UC_weeknd")),
+            mk_card(ItemKind::Song, "live_1", "Blinding Lights (Live)", "Canción • The Weeknd • 3:40", "3:40", Some("UC_weeknd")),
+            mk_card(ItemKind::Song, "remix_1", "Blinding Lights (Remix)", "Canción • The Weeknd • 3:25", "3:25", Some("UC_weeknd")),
+            mk_card(ItemKind::Song, "wrong_artist", "Blinding Lights", "Canción • Karaoke Stars • 3:20", "3:20", Some("UC_other")),
+            mk_card(ItemKind::Song, "studio_ok", "Blinding Lights", "Canción • The Weeknd • After Hours • 3:20", "3:20", Some("UC_weeknd")),
+        ];
+
+        let picked = pick_best_studio_candidate(&source, &candidates, None, Some("After Hours")).unwrap();
+        assert_eq!(picked.video_id, "studio_ok");
+        assert!(!picked.is_video);
+
+        // Should reject if only variant tracks are present
+        let only_variants = vec![
+            mk_card(ItemKind::Song, "live_1", "Blinding Lights (Live)", "Canción • The Weeknd • 3:40", "3:40", Some("UC_weeknd")),
+            mk_card(ItemKind::Song, "cov_1", "Blinding Lights (Cover)", "Canción • The Weeknd • 3:20", "3:20", Some("UC_weeknd")),
+        ];
+        assert!(pick_best_studio_candidate(&source, &only_variants, None, None).is_none());
+    }
 
     #[test]
     fn test_parse_duration_ms() {

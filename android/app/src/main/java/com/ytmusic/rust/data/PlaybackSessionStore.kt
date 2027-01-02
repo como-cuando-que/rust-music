@@ -75,6 +75,7 @@ object PlaybackSessionStore {
                     if (durMs != null) put("durationMs", durMs.toLong())
                     if (tr.thumbnailUrl != null) put("thumbnailUrl", tr.thumbnailUrl)
                     put("isExplicit", tr.isExplicit)
+                    put("isVideo", tr.isVideo)
                 }
             )
         }
@@ -133,7 +134,8 @@ object PlaybackSessionStore {
                         durationText = obj.optString("durationText", "").takeIf { it.isNotEmpty() },
                         durationMs = durLong.takeIf { it > 0L }?.toULong(),
                         thumbnailUrl = obj.optString("thumbnailUrl", "").takeIf { it.isNotEmpty() },
-                        isExplicit = obj.optBoolean("isExplicit", false)
+                        isExplicit = obj.optBoolean("isExplicit", false),
+                        isVideo = obj.optBoolean("isVideo", false)
                     )
                 )
             }

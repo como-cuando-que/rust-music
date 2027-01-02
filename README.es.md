@@ -57,14 +57,14 @@
 Cambia al instante entre tres estilos desde **Ajustes → Personalización y apariencia** sin reiniciar la app:
 - **Liquid Glass** — Desenfoque en tiempo real con **Haze**, controles translúcidos esmerilados, bordes especulares y fondo difuminado dinámico de la carátula.
 - **Material You Expressive (inspirado en Android 17–18)** — Barra inferior y chips tipo píldora (`CircleShape`), mini-reproductor flotante, botón *Play/Pausa* con *shape morphing* elástico, *split-track sliders* y paleta dinámica extraída de la portada.
-- **Original** — Tema oscuro clásico con **7 colores de fondo** (*Negro AMOLED*, *Gris Carbón*, *Gris Pizarra*, *Azul Medianoche*, *Púrpura Nocturno*, *Verde Bosque*, *Borgoña Oscuro*) y **8 colores de acento**.
+- **Original** *(predeterminado al instalar)* — Tema oscuro clásico con **7 colores de fondo** (*Negro AMOLED*, *Gris Carbón*, *Gris Pizarra*, *Azul Medianoche*, *Púrpura Nocturno*, *Verde Bosque*, *Borgoña Oscuro*) y **8 colores de acento**.
 
 ### 🎧 Reproductor a pantalla completa, carátulas animadas y cola inteligente
 - **Portada completa y carátulas animadas estilo Apple Music:** **difuminado progresivo continuo hacia afuera** (sin comerse la imagen ni dejar línea divisoria), con **altura** y **extensión** ajustables, más **portadas animadas HLS en silencio** (`1:1` cuadrada y `3:4` vertical) mediante `media3-exoplayer-hls` con opción *solo con Wi-Fi*.
 - **Controles por gestos:** desliza a los lados sobre la portada para cambiar de canción; desliza hacia abajo para minimizar y hacia arriba para abrir la cola.
 - **Gestión avanzada de cola:** reordenar arrastrando el asa (`≡`), acciones configurables al deslizar izquierda/derecha (*Quitar*, *Reproducir a continuación*, *Me gusta*), menú contextual y diálogo de detalles.
 - **Mini-reproductor persistente:** conserva la última canción, posición y cola al cerrar la app, con **1 a 3 botones personalizables**.
-- **Motor de audio:** basado en **Media3 / ExoPlayer** con `MediaSessionService` en segundo plano, reproducción automática (*Autoplay*), **caché LRU en disco configurable (150 MB – 2 GB)** y precarga de **0 a 5 canciones + letras**.
+- **Motor de audio y reproducción sin pausas (Gapless):** basado en **Media3 / ExoPlayer** con `MediaSessionService` en segundo plano, **reproducción continua sin pausas vía WebM/Opus (`itag 251`)** (más recorte seguro de silencio AAC y precarga inmediata de `2 MB`), **prioridad automática de audio de estudio/álbum** sobre videoclips oficiales, **selector de salida de audio** en el reproductor (altavoz, Bluetooth, cable/USB y panel del sistema), reproducción automática (*Autoplay*), **caché LRU en disco configurable (150 MB – 2 GB)** y **modo de rendimiento adaptable** (*Automático*, *Fluidez*, *Efectos completos*).
 
 ### 🎤 Letras multiproveedor y karaoke
 - Soporte de **karaoke palabra por palabra / sílaba** (TTML, Apple Music JSON, NetEase YRC y LRC mejorado) con tamaño de fuente ajustable.
@@ -82,8 +82,8 @@ Cambia al instante entre tres estilos desde **Ajustes → Personalización y apa
   - **Gestión completa de playlists de Google:** crear, añadir canciones, quitar canciones y eliminar playlists propias con confirmación.
 
 ### 🔄 Actualizador automático integrado desde la app
-- Comprueba **GitHub Releases** automáticamente según el intervalo que elijas (**Cada 12 h**, **Diario**, **Semanal**, **Mensual** o **Personalizado** de `12 h` a `30 días`) o **manualmente** desde *Ajustes → Acerca de*, con comparación **SemVer** (`v0.5.2 > v0.5.1`) y caché persistida **HTTP `ETag`** (`304 Not Modified`).
-- Muestra un aviso cuando hay una nueva versión con opciones **Descargar** (barra de progreso en vivo e instalador integrado) o **Recordar más tarde** (24 h).
+- Comprueba **GitHub Releases** automáticamente según el intervalo que elijas (**Cada 12 h**, **Diario**, **Semanal**, **Mensual** o **Personalizado** de `12 h` a `30 días`) o **manualmente** desde *Ajustes → Acerca de*, con comparación **SemVer** (`v0.6.0 > v0.5.2`) y caché persistida **HTTP `ETag`** (`304 Not Modified`).
+- Muestra un aviso cuando hay una nueva versión con opciones **Descargar** (barra de progreso en vivo e instalador integrado) o **Recordar más tarde** (24 h), además de un resumen corto **«Qué hay de nuevo»** al abrir la app tras actualizar.
 
 ### 📥 Descargas offline completas y playlist local inteligente
 - **Paquete completo sin conexión:** guarda audio, carátula HD, **letras sincronizadas/karaoke** (`offline_lyrics` en SQLite) y **carátulas animadas** (`.mp4` AVC SDR directo) fuera de la caché LRU (`filesDir/downloads/`) para reproducción real sin internet con insignia `OFFLINE`.

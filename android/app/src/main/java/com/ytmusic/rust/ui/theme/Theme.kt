@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
+import com.ytmusic.rust.data.LocalPerformanceProfile
 import com.ytmusic.rust.data.PlayerSettings
 import com.ytmusic.rust.data.VisualStyle
 
@@ -121,13 +122,29 @@ fun YtMusicTheme(
     val targetNavBar = if (useMaterialGlobal) lerp(baseNavBar, effectivePalette!!.surfaceTint, 0.26f) else baseNavBar
     val targetDivider = if (useMaterialGlobal) lerp(baseDivider, effectivePalette!!.primaryContainer, 0.20f) else baseDivider
 
-    val animSpec = tween<Color>(durationMillis = 420)
-    val animBg by animateColorAsState(targetBg, animSpec, label = "themeBg")
-    val animSurface by animateColorAsState(targetSurface, animSpec, label = "themeSurface")
-    val animSurfaceVar by animateColorAsState(targetSurfaceVar, animSpec, label = "themeSurfaceVar")
-    val animNavBar by animateColorAsState(targetNavBar, animSpec, label = "themeNavBar")
-    val animAccent by animateColorAsState(targetAccent, animSpec, label = "themeAccent")
-    val animDivider by animateColorAsState(targetDivider, animSpec, label = "themeDivider")
+    val perf = LocalPerformanceProfile.current
+    val animBg: Color
+    val animSurface: Color
+    val animSurfaceVar: Color
+    val animNavBar: Color
+    val animAccent: Color
+    val animDivider: Color
+    if (perf.disableAnimations) {
+        animBg = targetBg
+        animSurface = targetSurface
+        animSurfaceVar = targetSurfaceVar
+        animNavBar = targetNavBar
+        animAccent = targetAccent
+        animDivider = targetDivider
+    } else {
+        val animSpec = tween<Color>(durationMillis = 420)
+        animBg = animateColorAsState(targetBg, animSpec, label = "themeBg").value
+        animSurface = animateColorAsState(targetSurface, animSpec, label = "themeSurface").value
+        animSurfaceVar = animateColorAsState(targetSurfaceVar, animSpec, label = "themeSurfaceVar").value
+        animNavBar = animateColorAsState(targetNavBar, animSpec, label = "themeNavBar").value
+        animAccent = animateColorAsState(targetAccent, animSpec, label = "themeAccent").value
+        animDivider = animateColorAsState(targetDivider, animSpec, label = "themeDivider").value
+    }
 
     val colors = AppColors(
         background = animBg,

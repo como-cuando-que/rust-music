@@ -129,21 +129,52 @@ object AppUpdater {
     @Volatile
     private var cachedTagBlocks: Pair<String, List<ReleaseNoteBlock>>? = null
 
-    private const val LOCAL_CURRENT_NOTES_ES = """### Corregido
-- **Actualizador automático y `HTTP 304 Not Modified`:** corregido el fallo por el que `304` se interpretaba como «al día» cuando el caché en memoria se limpiaba al reiniciar la app, ocultando versiones nuevas ya publicadas. Ahora la última release detectada se persiste localmente (`hydrateFromCache`) y el aviso vuelve a mostrarse si no está pospuesto.
-- **Aviso inmediato al abrir la app:** `YtMusicRoot` ahora muestra el diálogo de actualización si hay una versión más reciente guardada en caché y no pospuesta, incluso antes de cumplirse el siguiente intervalo de red.
+    private const val WHAT_IS_NEW_SUMMARY_ES = """- **Reproducción continua sin pausas:** ahora las canciones conectadas en álbumes suenan seguidas y sin microcortes.
+- **Audio de estudio preferido:** si reproduces un videoclip oficial, se elige automáticamente la versión limpia del álbum cuando existe.
+- **Selector de salida de audio:** cambia fácilmente entre el altavoz del teléfono, Bluetooth o audífonos desde el reproductor.
+- **Navegación sin duplicados y letras más rápidas:** evita abrir álbumes o listas dos veces al tocar rápido y agiliza el selector de letras.
+- **Más fluidez en gama baja y estilo Original:** mejor rendimiento automático en equipos modestos (o sin animaciones) y apariencia *Original* por defecto al instalar."""
 
-### Añadido
-- **Botón manual «Buscar actualizaciones ahora»:** añadido en *Ajustes → Acerca de* para forzar una comprobación directa contra GitHub sin esperar al siguiente intervalo automático.
-- **Intervalo de verificación configurable:** elige entre **Cada 12 h**, **Diario**, **Semanal**, **Mensual** o **Personalizado** (horas o días, de `12 h` a `30 días`) desde *Ajustes → Acerca de*."""
+    private const val WHAT_IS_NEW_SUMMARY_EN = """- **Gapless playback:** continuous album tracks now transition seamlessly without micro-pauses.
+- **Studio audio priority:** automatically plays the clean album/studio version instead of official music videos when matched.
+- **Audio output switcher:** switch between phone speaker, Bluetooth, or wired/USB headphones right from the player.
+- **Duplicate-tap guard & faster lyrics:** prevents opening albums or playlists twice on rapid taps and speeds up the lyrics source picker.
+- **Smoother low-end mode & Original default:** auto-adapts effects on low-RAM or reduced-animation phones, and defaults fresh installs to *Original*."""
 
-    private const val LOCAL_CURRENT_NOTES_EN = """### Fixed
-- **Automatic updater `HTTP 304 Not Modified` bug:** fixed an issue where `304` was treated as "up to date" after in-memory state was cleared on process restart, hiding already published updates. The latest discovered release is now persisted locally (`hydrateFromCache`) so updates survive restarts cleanly.
-- **Cold-start update prompt:** `YtMusicRoot` now surfaces a persisted non-snoozed update on launch without waiting for the next network check window.
+    fun currentVersionShortSummaryBlocks(
+        preferSpanish: Boolean = Locale.getDefault().language.startsWith("es", ignoreCase = true)
+    ): List<ReleaseNoteBlock> {
+        val raw = if (preferSpanish) WHAT_IS_NEW_SUMMARY_ES else WHAT_IS_NEW_SUMMARY_EN
+        return parseLocalizedReleaseNotes(raw, preferSpanish = false)
+    }
 
-### Added
-- **Manual "Check for updates now" button:** added under *Settings → About* to force an immediate GitHub Releases check.
-- **Configurable auto-check interval:** choose between **Every 12 h**, **Daily**, **Weekly**, **Monthly**, or **Custom** (`12 h` to `30 days`) under *Settings → About*."""
+    private const val LOCAL_CURRENT_NOTES_ES = """### Añadido
+- **Reproducción sin pausas (Gapless Playback):** prioriza **WebM/Opus (`itag 251`)** vía `ANDROID_VR` con metadatos nativos `CodecDelay`/`DiscardPadding`, precarga temprana de la siguiente pista (`600 ms`, `2 MB`) y recorte ultraconservador de silencio digital (`< -72 dBFS`, máx. `55 ms`) para flujos AAC de respaldo. Interruptor en *Ajustes → Reproducción y cola*.
+- **Priorizar audio de estudio / álbum sobre videos oficiales:** detecta `OMV`/`UGC` vs `ATV` desde InnerTube (`Track.is_video`), resuelve la versión oficial de estudio mediante `SearchFilter::Songs` con matching estricto sin falsos positivos y caché SQLite (`studio_track_map`, 30 días), y asegura cortes de álbum en `get_album`. Interruptor en *Ajustes → Reproducción y cola*.
+- **Selector de salida de audio en el reproductor:** cambia entre el **altavoz del teléfono**, **audífonos/parlantes Bluetooth**, **cable/USB** o el **panel multimedia del sistema** desde el reproductor a pantalla completa (`AudioOutputManager` + `SessionCommand`).
+- **Modo de rendimiento adaptable (`Automático`, `Fluidez (Gama baja)`, `Efectos completos`):** detecta RAM baja y la escala de animaciones del sistema Android (`ANIMATOR_DURATION_SCALE`) para ofrecer fluidez total sin afectar equipos de gama media/alta.
+- **Resumen rápido «Qué hay de nuevo» al actualizar:** se muestra una sola vez al abrir la app tras una actualización (sin aparecer en instalaciones nuevas), manteniendo el changelog detallado en *Ajustes → Acerca de → Novedades de esta versión*.
+
+### Cambiado
+- **Apariencia inicial predeterminada:** las instalaciones nuevas ahora comienzan con el estilo **Original** por defecto (conservando la preferencia actual en instalaciones previas).
+- **Optimización en la búsqueda de letras (`LRC.red`, `KuGou`, `NetEase 163`):** lookup de `ISRC` en paralelo con caché en memoria para `LRC.red`, `https://` y filtro temprano de duración en `KuGou`, endpoint `cloudsearch/pc` con fallback en `NetEase`, timeouts de `3.2 s` por paso y pre-sondeo completo en segundo plano desde `TrackPreloader`.
+
+### Corregido
+- **Aperturas duplicadas de álbumes, artistas y playlists:** añadidos `navigateDetailSafe` (cooldown de `420 ms`, validación `Lifecycle.State.RESUMED`, `launchSingleTop = true`), `popBackStackSafe` y `rememberDebouncedClick` en tarjetas."""
+
+    private const val LOCAL_CURRENT_NOTES_EN = """### Added
+- **Gapless playback:** prioritizes **WebM/Opus (`itag 251`)** via `ANDROID_VR` with native `CodecDelay`/`DiscardPadding` metadata, aggressive next-track preloading (`600 ms`, `2 MB`), and an ultra-conservative start-of-stream digital padding trimmer (`< -72 dBFS`, max `55 ms`) for fallback AAC streams. Toggleable under *Settings → Playback & Queue*.
+- **Studio / album audio priority over official videos:** detects `OMV`/`UGC` vs `ATV` from InnerTube (`Track.is_video`), resolves clean studio versions via `SearchFilter::Songs` with strict zero-false-positive matching and persistent SQLite caching (`studio_track_map`, 30-day TTL), and ensures studio cuts inside `get_album`. Toggleable under *Settings → Playback & Queue*.
+- **Audio output device switcher in player:** switch between **phone speaker**, **Bluetooth headphones/speakers**, **wired/USB audio**, or the **system media output panel** directly from the full-screen player (`AudioOutputManager` + `SessionCommand`).
+- **Adaptive performance mode (`Auto`, `Low-end`, `Full`):** detects low-RAM hardware and Android's `ANIMATOR_DURATION_SCALE` to keep low-end phones silky smooth without changing the mid/high-end experience.
+- **Short post-update "What's New" dialog:** displays a concise, dismissible summary once on launch after upgrading (skipped on fresh installs), keeping the detailed changelog under *Settings → About → What's new in this version*.
+
+### Changed
+- **Default visual style on fresh install:** new installations now start with **Original** (existing user choices are preserved).
+- **Faster lyrics source lookup (`LRC.red`, `KuGou`, `NetEase 163`):** parallel Deezer `ISRC` lookups with in-memory caching for `LRC.red`, `https://` + early duration guard for `KuGou`, `cloudsearch/pc` with fallback for `NetEase`, `3.2 s` per-step timeouts, and full background provider pre-probing in `TrackPreloader`.
+
+### Fixed
+- **Duplicate album, artist & playlist opens:** added `navigateDetailSafe` (`420 ms` debounce, `Lifecycle.State.RESUMED` check, `launchSingleTop = true`), `popBackStackSafe`, and `rememberDebouncedClick` on cards."""
 
     private fun extractLocalizedMarkdown(
         rawMarkdown: String,
