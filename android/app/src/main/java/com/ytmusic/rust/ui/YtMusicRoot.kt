@@ -82,6 +82,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.ytmusic.rust.BuildConfig
 import com.ytmusic.rust.data.AppScreenCache
 import com.ytmusic.rust.data.AppSettingsStore
 import com.ytmusic.rust.data.AppUpdater
@@ -219,10 +220,14 @@ fun YtMusicRoot(
     var searchRetapTick by remember { mutableIntStateOf(0) }
     var settingsRetapTick by remember { mutableIntStateOf(0) }
     var autoUpdateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
+    var dismissedUpdateTagThisSession by remember { mutableStateOf<String?>(null) }
     var autoDownloading by remember { mutableStateOf(false) }
     var autoDownloadProgress by remember { mutableFloatStateOf(0f) }
     var autoDownloadDetail by remember { mutableStateOf("") }
     var autoDownloadedApk by remember { mutableStateOf<File?>(null) }
+    LaunchedEffect(autoUpdateInfo?.tagName) {
+        autoDownloadedApk = null
+    }
     var activeTrackSheet by remember { mutableStateOf<TrackActionSheetRequest?>(null) }
     var currentAnimatedArtwork by remember(playbackState.currentTrack?.videoId) { mutableStateOf<AnimatedArtwork?>(null) }
 
@@ -366,24 +371,49 @@ fun YtMusicRoot(
         }
     }
 
-    LaunchedEffect(updateCheckTick, isOnline) {
+    fun shouldPromptUpdate(info: ReleaseUpdateInfo): Boolean {
+        if (dismissedUpdateTagThisSession == info.tagName) return false
+        val cur = AppSettingsStore.current
+        val isSnoozed = info.tagName == cur.updateSnoozedTag &&
+            System.currentTimeMillis() < cur.updateSnoozedUntilMs
+        return !isSnoozed
+    }
+
+    LaunchedEffect(
+        updateCheckTick,
+        isOnline,
+        settings.updateCheckInterval,
+        settings.updateCheckCustomHours
+    ) {
+        if (autoUpdateInfo == null) {
+            val cached = AppUpdater.pendingUpdate.value
+            if (cached != null &&
+                AppUpdater.compareSemVer(cached.tagName, BuildConfig.VERSION_NAME) > 0 &&
+                shouldPromptUpdate(cached)
+            ) {
+                delay(900L)
+                if (autoUpdateInfo == null && shouldPromptUpdate(cached)) {
+                    autoUpdateInfo = cached
+                }
+            }
+        }
         if (!isOnline) return@LaunchedEffect
         val s = AppSettingsStore.current
         val now = System.currentTimeMillis()
+        val intervalMs = s.effectiveUpdateCheckIntervalMs
         val snoozeExpired = s.updateSnoozedTag.isNotBlank() && now >= s.updateSnoozedUntilMs
-        val due = (now - s.lastUpdateCheckMs) >= AppUpdater.AUTO_UPDATE_CHECK_INTERVAL_MS || snoozeExpired
+        val cacheMissing = s.cachedLatestReleaseJson.isBlank()
+        val due = (now - s.lastUpdateCheckMs) >= intervalMs || snoozeExpired || cacheMissing
         if (!due) return@LaunchedEffect
-        delay(2_200L)
-        val etagToSend = if (snoozeExpired) null else s.updateLatestEtag.ifBlank { null }
-        val res = AppUpdater.checkForUpdates(ifNoneMatch = etagToSend)
-        if (res is UpdateCheckResult.UpToDate || res is UpdateCheckResult.UpdateAvailable) {
-            AppSettingsStore.update { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
-        }
+        delay(1_800L)
+        val res = AppUpdater.checkForUpdates(forceRefresh = snoozeExpired || cacheMissing)
         if (res is UpdateCheckResult.UpdateAvailable) {
-            val cur = AppSettingsStore.current
-            val curNow = System.currentTimeMillis()
-            val isSnoozed = res.info.tagName == cur.updateSnoozedTag && curNow < cur.updateSnoozedUntilMs
-            if (!isSnoozed) {
+            if (snoozeExpired && res.info.tagName == AppSettingsStore.current.updateSnoozedTag) {
+                AppSettingsStore.update {
+                    it.copy(updateSnoozedTag = "", updateSnoozedUntilMs = 0L)
+                }
+            }
+            if (shouldPromptUpdate(res.info) && autoUpdateInfo == null) {
                 autoUpdateInfo = res.info
             }
         }
@@ -974,7 +1004,12 @@ fun YtMusicRoot(
                 Color.White
             }
             AdaptiveInTreeDialog(
-                onDismissRequest = { if (!autoDownloading) autoUpdateInfo = null },
+                onDismissRequest = {
+                    if (!autoDownloading) {
+                        dismissedUpdateTagThisSession = info.tagName
+                        autoUpdateInfo = null
+                    }
+                },
                 title = "Nueva versión: ${info.tagName}",
                 confirmButton = {
                     Button(
@@ -1056,6 +1091,7 @@ fun YtMusicRoot(
                                     updateSnoozedUntilMs = System.currentTimeMillis() + AppUpdater.REMIND_LATER_SNOOZE_MS
                                 )
                             }
+                            dismissedUpdateTagThisSession = info.tagName
                             autoUpdateInfo = null
                         }
                     ) {

@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
@@ -134,9 +135,12 @@ import com.ytmusic.rust.data.HomeShelfCategory
 import com.ytmusic.rust.data.HomeShelfStyle
 import com.ytmusic.rust.data.LyricsFontSize
 import com.ytmusic.rust.data.MiniPlayerButton
+import com.ytmusic.rust.data.NetworkMonitor
 import com.ytmusic.rust.data.PlayerSettings
 import com.ytmusic.rust.data.QueueSwipeAction
 import com.ytmusic.rust.data.ReleaseNoteBlock
+import com.ytmusic.rust.data.UpdateCheckInterval
+import com.ytmusic.rust.data.UpdateCheckResult
 import com.ytmusic.rust.data.VisualStyle
 import com.ytmusic.rust.data.formatCacheSizeMb
 import com.ytmusic.rust.playback.AudioCacheManager
@@ -190,6 +194,21 @@ fun SettingsScreen(
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var downloadDetail by remember { mutableStateOf("") }
     var downloadedApkFile by remember { mutableStateOf<File?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var manualCheckStatus by remember { mutableStateOf<String?>(null) }
+    var showCustomUpdateIntervalDialog by remember { mutableStateOf(false) }
+    var customIntervalInDays by remember {
+        mutableStateOf(settings.updateCheckCustomHours >= 24 && settings.updateCheckCustomHours % 24 == 0)
+    }
+    var customIntervalInput by remember {
+        mutableStateOf(
+            if (settings.updateCheckCustomHours >= 24 && settings.updateCheckCustomHours % 24 == 0) {
+                (settings.updateCheckCustomHours / 24).toString()
+            } else {
+                settings.updateCheckCustomHours.coerceIn(1, 720).toString()
+            }
+        )
+    }
     var showVersionChangelog by remember { mutableStateOf(false) }
     var loadingVersionChangelog by remember { mutableStateOf(false) }
     var versionChangelogBlocks by remember { mutableStateOf<List<ReleaseNoteBlock>>(emptyList()) }
@@ -201,6 +220,9 @@ fun SettingsScreen(
     val dlSyncMsg by TrackDownloadManager.autoSyncMessage.collectAsState()
     val isRegenerating by TrackDownloadManager.isRegenerating.collectAsState()
     val pendingUpdateInfo by AppUpdater.pendingUpdate.collectAsState()
+    LaunchedEffect(pendingUpdateInfo?.tagName) {
+        downloadedApkFile = null
+    }
 
     fun openExternalUrl(url: String) {
         runCatching {
@@ -371,7 +393,11 @@ fun SettingsScreen(
                         icon = Icons.Filled.Info,
                         iconBg = Color(0xFF448AFF),
                         title = "Acerca de",
-                        summary = "Rust Music v${BuildConfig.VERSION_NAME} • Actualizaciones y créditos",
+                        summary = if (pendingUpdateInfo != null) {
+                            "Nueva versión ${pendingUpdateInfo!!.tagName} disponible • Toca para actualizar"
+                        } else {
+                            "Rust Music v${BuildConfig.VERSION_NAME} • Actualizaciones y créditos"
+                        },
                         glass = glass,
                         settings = settings,
                         onClick = { selectCategory("about") }
@@ -1786,7 +1812,7 @@ fun SettingsScreen(
                 }
 
                 Text(
-                    text = "Rust Music busca nuevas versiones automáticamente cada 12 horas usando caché ETag para no saturar GitHub y te avisa cuando hay una disponible.",
+                    text = "Rust Music busca nuevas versiones automáticamente ${settings.updateCheckIntervalDescription()} usando caché ETag para no saturar GitHub y te avisa cuando hay una disponible.",
                     color = YtTextSecondary,
                     fontSize = 12.sp,
                     lineHeight = 16.5.sp
@@ -1796,6 +1822,94 @@ fun SettingsScreen(
                     color = YtTextSecondary.copy(alpha = 0.85f),
                     fontSize = 11.5.sp
                 )
+
+                Text(
+                    text = "Frecuencia automática",
+                    color = YtTextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    UpdateCheckInterval.entries.forEach { interval ->
+                        val isSelected = settings.updateCheckInterval == interval
+                        val chipLabel = if (interval == UpdateCheckInterval.CUSTOM && isSelected) {
+                            "Personalizado (${settings.customIntervalShortLabel()})"
+                        } else {
+                            interval.label
+                        }
+                        AdaptiveFilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                if (interval == UpdateCheckInterval.CUSTOM) {
+                                    val h = settings.updateCheckCustomHours.coerceIn(1, 720)
+                                    val useDays = h >= 24 && h % 24 == 0
+                                    customIntervalInDays = useDays
+                                    customIntervalInput = (if (useDays) h / 24 else h).toString()
+                                    showCustomUpdateIntervalDialog = true
+                                } else {
+                                    AppSettingsStore.update { it.copy(updateCheckInterval = interval) }
+                                    onToast("Verificación automática: ${AppSettingsStore.current.updateCheckIntervalDescription()}")
+                                }
+                            },
+                            label = chipLabel
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    enabled = !checkingUpdate && !downloadingUpdate,
+                    onClick = {
+                        if (!NetworkMonitor.isOnline.value) {
+                            manualCheckStatus = "Sin conexión a internet"
+                            onToast("Sin conexión a internet")
+                            return@OutlinedButton
+                        }
+                        checkingUpdate = true
+                        manualCheckStatus = null
+                        scope.launch {
+                            val res = AppUpdater.checkForUpdates(forceRefresh = true)
+                            checkingUpdate = false
+                            when (res) {
+                                is UpdateCheckResult.UpdateAvailable -> {
+                                    if (AppSettingsStore.current.updateSnoozedTag == res.info.tagName) {
+                                        AppSettingsStore.update {
+                                            it.copy(updateSnoozedTag = "", updateSnoozedUntilMs = 0L)
+                                        }
+                                    }
+                                    manualCheckStatus = null
+                                    onToast("Nueva versión disponible: ${res.info.tagName}")
+                                }
+                                is UpdateCheckResult.UpToDate -> {
+                                    manualCheckStatus = "✓ Estás en la última versión (v${res.currentVersion})"
+                                    onToast("Tu aplicación ya está al día")
+                                }
+                                is UpdateCheckResult.Error -> {
+                                    manualCheckStatus = "Error: ${res.message}"
+                                    onToast(res.message)
+                                }
+                            }
+                        }
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (checkingUpdate) {
+                        CircularProgressIndicator(
+                            color = YtRed,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Buscando actualizaciones…", color = YtTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    } else {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, tint = YtTextPrimary, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Buscar actualizaciones ahora", color = YtTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
 
                 if (pending != null) {
                     HorizontalDivider(color = YtDivider)
@@ -1903,6 +2017,18 @@ fun SettingsScreen(
                             )
                         }
                     }
+                } else if (manualCheckStatus != null) {
+                    val isOk = manualCheckStatus!!.startsWith("✓")
+                    Text(
+                        text = manualCheckStatus!!,
+                        color = if (isOk) {
+                            if (isMatYou) LocalCoverPalette.current?.primaryAccent ?: Color(0xFF69F0AE) else Color(0xFF69F0AE)
+                        } else {
+                            Color(0xFFFF8A80)
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 } else {
                     Text(
                         text = "✓ Tu aplicación está al día.",
@@ -2186,6 +2312,82 @@ fun SettingsScreen(
             ) {
                 Text("Borrar toda la lista (incluir propias)", color = Color(0xFFFF6E6E), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             }
+        }
+    }
+
+    if (showCustomUpdateIntervalDialog) {
+        val maxVal = if (customIntervalInDays) 30 else 720
+        val parsedVal = customIntervalInput.trim().toIntOrNull()
+        val isValid = parsedVal != null && parsedVal in 1..maxVal
+        AdaptiveInTreeDialog(
+            onDismissRequest = { showCustomUpdateIntervalDialog = false },
+            title = "Intervalo personalizado",
+            confirmButton = {
+                Button(
+                    enabled = isValid,
+                    colors = ButtonDefaults.buttonColors(containerColor = YtRed, contentColor = chipSelectedLabel),
+                    shape = CircleShape,
+                    onClick = {
+                        val safeVal = (parsedVal ?: 1).coerceIn(1, maxVal)
+                        val hours = (if (customIntervalInDays) safeVal * 24 else safeVal).coerceIn(1, 720)
+                        AppSettingsStore.update {
+                            it.copy(
+                                updateCheckInterval = UpdateCheckInterval.CUSTOM,
+                                updateCheckCustomHours = hours
+                            )
+                        }
+                        showCustomUpdateIntervalDialog = false
+                        onToast("Intervalo actualizado: ${AppSettingsStore.current.updateCheckIntervalDescription()}")
+                    }
+                ) { Text("Aplicar", fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomUpdateIntervalDialog = false }) {
+                    Text("Cancelar", color = YtTextSecondary)
+                }
+            }
+        ) {
+            Text(
+                "Elige cada cuánto comprobar nuevas versiones en GitHub Releases (mínimo 1 hora, máximo 30 días).",
+                color = YtTextSecondary,
+                fontSize = 13.sp
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AdaptiveFilterChip(
+                    selected = !customIntervalInDays,
+                    onClick = {
+                        if (customIntervalInDays) {
+                            customIntervalInDays = false
+                            val cur = customIntervalInput.toIntOrNull()
+                            if (cur != null) customIntervalInput = (cur * 24).coerceIn(1, 720).toString()
+                        }
+                    },
+                    label = "Horas"
+                )
+                AdaptiveFilterChip(
+                    selected = customIntervalInDays,
+                    onClick = {
+                        if (!customIntervalInDays) {
+                            customIntervalInDays = true
+                            val cur = customIntervalInput.toIntOrNull()
+                            if (cur != null) customIntervalInput = ((cur + 23) / 24).coerceIn(1, 30).toString()
+                        }
+                    },
+                    label = "Días"
+                )
+            }
+            OutlinedTextField(
+                value = customIntervalInput,
+                onValueChange = { next ->
+                    customIntervalInput = next.filter { it.isDigit() }.take(3)
+                },
+                label = {
+                    Text(if (customIntervalInDays) "Cantidad (1 a 30 días)" else "Cantidad (1 a 720 horas)")
+                },
+                singleLine = true,
+                isError = customIntervalInput.isNotEmpty() && !isValid,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 

@@ -7,6 +7,7 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.ytmusic.rust.data.AppSettingsStore
+import com.ytmusic.rust.data.AppUpdater
 import com.ytmusic.rust.data.NetworkMonitor
 import uniffi.ytmusic_core.YtMusicEngine
 import java.io.File
@@ -18,6 +19,7 @@ class YtMusicApp : Application(), ImageLoaderFactory {
         super.onCreate()
         instance = this
         AppSettingsStore.init(this)
+        AppUpdater.hydrateFromCache()
         NetworkMonitor.init(this)
         val dbFile = File(filesDir, "ytmusic_local.db")
         val lang = Locale.getDefault().language.ifBlank { "es" }

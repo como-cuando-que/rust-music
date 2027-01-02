@@ -82,7 +82,7 @@ Switch instantly between three distinct aesthetics from **Settings → Personali
   - **Full remote playlist management:** create, add tracks, remove tracks, and delete your own Google playlists with confirmation.
 
 ### 🔄 Built-in Automatic In-App Updater
-- Silently checks **GitHub Releases** every **12 hours** using strict **SemVer** comparison (`v0.5.0 > v0.4.0`) and conditional **HTTP `ETag`** caching (`304 Not Modified`) to avoid API rate limits.
+- Checks **GitHub Releases** automatically on a configurable schedule (**Every 12 h**, **Daily**, **Weekly**, **Monthly**, or **Custom** `1 h`–`30 days`) or **manually on demand** from *Settings → About*, using strict **SemVer** comparison (`v0.5.2 > v0.5.1`) and persisted **HTTP `ETag`** release caching (`304 Not Modified`).
 - Prompts automatically when a newer version is available with **Download** (live progress bar + in-place installer) or **Remind later** (24-hour snooze).
 
 ### 📥 Complete Offline Downloads & Smart Local Playlist
@@ -103,7 +103,7 @@ Switch instantly between three distinct aesthetics from **Settings → Personali
 
 1. Download the latest `RustMusic-vX.Y.Z.apk` from [**Releases**](https://github.com/como-cuando-que/rust-music/releases/latest).
 2. Install it on any **Android 8.0+** device (`arm64-v8a`, `armeabi-v7a`, or `x86_64` — universal APK).
-3. Future updates are detected automatically every 12 hours (with **Download** / **Remind later** prompts inside the app).
+3. Future updates are detected automatically on your chosen interval (**12 h**, daily, weekly, monthly, or custom) or manually from *Settings → About* (with **Download** / **Remind later** prompts inside the app).
 
 ---
 

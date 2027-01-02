@@ -14,9 +14,11 @@ enum class CoverStyle(val label: String) {
 }
 
 enum class UpdateCheckInterval(val label: String, val intervalMs: Long) {
-    DAILY("Diaria", 24L * 60 * 60 * 1000),
-    WEEKLY("Semanal", 7L * 24 * 60 * 60 * 1000),
-    MONTHLY("Mensual", 30L * 24 * 60 * 60 * 1000)
+    EVERY_12_HOURS("Cada 12 h", 12L * 60 * 60 * 1000L),
+    DAILY("Diario", 24L * 60 * 60 * 1000L),
+    WEEKLY("Semanal", 7L * 24 * 60 * 60 * 1000L),
+    MONTHLY("Mensual", 30L * 24 * 60 * 60 * 1000L),
+    CUSTOM("Personalizado", 0L)
 }
 
 enum class AutoDownloadRegenerateInterval(val label: String, val intervalMs: Long) {
@@ -283,6 +285,9 @@ data class PlayerSettings(
     val updateSnoozedUntilMs: Long = 0L,
     val updateSnoozedTag: String = "",
     val updateLatestEtag: String = "",
+    val updateCheckInterval: UpdateCheckInterval = UpdateCheckInterval.EVERY_12_HOURS,
+    val updateCheckCustomHours: Int = 48,
+    val cachedLatestReleaseJson: String = "",
     val downloadsEnabled: Boolean = true,
     val autoDownloadEnabled: Boolean = false,
     val autoDownloadLimit: Int = 50,
@@ -296,6 +301,34 @@ data class PlayerSettings(
 ) {
     val liquidGlassEnabled: Boolean
         get() = visualStyle == VisualStyle.LIQUID_GLASS
+
+    val effectiveUpdateCheckIntervalMs: Long
+        get() = if (updateCheckInterval == UpdateCheckInterval.CUSTOM) {
+            updateCheckCustomHours.coerceIn(1, 720) * 3_600_000L
+        } else {
+            updateCheckInterval.intervalMs
+        }
+
+    fun updateCheckIntervalDescription(): String = when (updateCheckInterval) {
+        UpdateCheckInterval.EVERY_12_HOURS -> "cada 12 horas"
+        UpdateCheckInterval.DAILY -> "diariamente (cada 24 h)"
+        UpdateCheckInterval.WEEKLY -> "semanalmente (cada 7 días)"
+        UpdateCheckInterval.MONTHLY -> "mensualmente (cada 30 días)"
+        UpdateCheckInterval.CUSTOM -> {
+            val h = updateCheckCustomHours.coerceIn(1, 720)
+            if (h >= 24 && h % 24 == 0) {
+                val d = h / 24
+                if (d == 1) "cada 1 día (personalizado)" else "cada $d días (personalizado)"
+            } else {
+                if (h == 1) "cada 1 hora (personalizado)" else "cada $h horas (personalizado)"
+            }
+        }
+    }
+
+    fun customIntervalShortLabel(): String {
+        val h = updateCheckCustomHours.coerceIn(1, 720)
+        return if (h >= 24 && h % 24 == 0) "${h / 24} d" else "$h h"
+    }
 
     fun toLyricsQueryOptions(overrideProvider: String? = null): LyricsQueryOptions {
         val forced = overrideProvider ?: preferredLyricsProvider
@@ -357,6 +390,9 @@ object AppSettingsStore {
     private const val KEY_UPDATE_SNOOZED_UNTIL_MS = "update_snoozed_until_ms"
     private const val KEY_UPDATE_SNOOZED_TAG = "update_snoozed_tag"
     private const val KEY_UPDATE_LATEST_ETAG = "update_latest_etag"
+    private const val KEY_UPDATE_CHECK_INTERVAL = "update_check_interval"
+    private const val KEY_UPDATE_CHECK_CUSTOM_HOURS = "update_check_custom_hours"
+    private const val KEY_CACHED_LATEST_RELEASE_JSON = "cached_latest_release_json"
     private const val KEY_DOWNLOADS_ENABLED = "downloads_enabled"
     private const val KEY_AUTO_DOWNLOAD_ENABLED = "auto_download_enabled"
     private const val KEY_AUTO_DOWNLOAD_LIMIT = "auto_download_limit"
@@ -436,6 +472,10 @@ object AppSettingsStore {
             ?.let { name -> AutoDownloadRegenerateInterval.entries.firstOrNull { it.name == name } }
             ?: AutoDownloadRegenerateInterval.NEVER
 
+        val updateCheckInterval = sp.getString(KEY_UPDATE_CHECK_INTERVAL, null)
+            ?.let { name -> UpdateCheckInterval.entries.firstOrNull { it.name == name } }
+            ?: UpdateCheckInterval.EVERY_12_HOURS
+
         val shelfStylesMap = mutableMapOf<String, HomeShelfStyle>()
         sp.getString(KEY_HOME_SHELF_STYLES, null)
             ?.split("\n")
@@ -496,6 +536,9 @@ object AppSettingsStore {
             updateSnoozedUntilMs = sp.getLong(KEY_UPDATE_SNOOZED_UNTIL_MS, 0L),
             updateSnoozedTag = sp.getString(KEY_UPDATE_SNOOZED_TAG, "") ?: "",
             updateLatestEtag = sp.getString(KEY_UPDATE_LATEST_ETAG, "") ?: "",
+            updateCheckInterval = updateCheckInterval,
+            updateCheckCustomHours = sp.getInt(KEY_UPDATE_CHECK_CUSTOM_HOURS, 48).coerceIn(1, 720),
+            cachedLatestReleaseJson = sp.getString(KEY_CACHED_LATEST_RELEASE_JSON, "") ?: "",
             downloadsEnabled = sp.getBoolean(KEY_DOWNLOADS_ENABLED, true),
             autoDownloadEnabled = sp.getBoolean(KEY_AUTO_DOWNLOAD_ENABLED, false),
             autoDownloadLimit = sp.getInt(KEY_AUTO_DOWNLOAD_LIMIT, 50).coerceAtLeast(50),
@@ -552,6 +595,9 @@ object AppSettingsStore {
             putLong(KEY_UPDATE_SNOOZED_UNTIL_MS, next.updateSnoozedUntilMs)
             putString(KEY_UPDATE_SNOOZED_TAG, next.updateSnoozedTag)
             putString(KEY_UPDATE_LATEST_ETAG, next.updateLatestEtag)
+            putString(KEY_UPDATE_CHECK_INTERVAL, next.updateCheckInterval.name)
+            putInt(KEY_UPDATE_CHECK_CUSTOM_HOURS, next.updateCheckCustomHours.coerceIn(1, 720))
+            putString(KEY_CACHED_LATEST_RELEASE_JSON, next.cachedLatestReleaseJson)
             putBoolean(KEY_DOWNLOADS_ENABLED, next.downloadsEnabled)
             putBoolean(KEY_AUTO_DOWNLOAD_ENABLED, next.autoDownloadEnabled)
             putInt(KEY_AUTO_DOWNLOAD_LIMIT, next.autoDownloadLimit.coerceAtLeast(50))

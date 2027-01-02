@@ -7,6 +7,17 @@ All notable changes to **Rust Music** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] - 2027-01-02
+
+### Fixed
+- **Automatic updater `HTTP 304 Not Modified` bug:** Fixed `AppUpdater.checkForUpdates()` returning `UpToDate` on `HTTP 304` after process restart cleared RAM-only state, which hid already published updates. Discovered release metadata is now persisted locally (`cachedLatestReleaseJson` + `AppUpdater.hydrateFromCache()`) and only sends `If-None-Match` when cached metadata exists.
+- **Cold-start update prompt & stale snooze cleanup:** `YtMusicRoot` now surfaces a persisted non-snoozed update on launch without waiting for the next network interval, clears obsolete snooze state once upgraded (or when a newer tag arrives), and resets cached downloaded APKs when the target tag changes.
+- **GitHub rate-limit handling:** Added explicit friendly error messaging on `HTTP 403` / `429` responses.
+
+### Added
+- **Manual "Check for updates now" button:** Added under *Settings → About* (`Buscar actualizaciones ahora`) to bypass the cooldown interval and force a fresh check against GitHub Releases.
+- **Configurable auto-check interval:** Wired `UpdateCheckInterval` in *Settings → About* with **Every 12 h**, **Daily**, **Weekly**, **Monthly**, and **Custom** (`1 h` to `30 days` via a portal-backed `AdaptiveInTreeDialog`).
+
 ## [0.5.1] - 2027-01-02
 
 ### Fixed

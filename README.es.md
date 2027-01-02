@@ -82,7 +82,7 @@ Cambia al instante entre tres estilos desde **Ajustes → Personalización y apa
   - **Gestión completa de playlists de Google:** crear, añadir canciones, quitar canciones y eliminar playlists propias con confirmación.
 
 ### 🔄 Actualizador automático integrado desde la app
-- Comprueba **GitHub Releases** automáticamente cada **12 horas** con comparación **SemVer** (`v0.5.0 > v0.4.0`) y caché condicional **HTTP `ETag`** (`304 Not Modified`) para no saturar la API.
+- Comprueba **GitHub Releases** automáticamente según el intervalo que elijas (**Cada 12 h**, **Diario**, **Semanal**, **Mensual** o **Personalizado** de `1 h` a `30 días`) o **manualmente** desde *Ajustes → Acerca de*, con comparación **SemVer** (`v0.5.2 > v0.5.1`) y caché persistida **HTTP `ETag`** (`304 Not Modified`).
 - Muestra un aviso cuando hay una nueva versión con opciones **Descargar** (barra de progreso en vivo e instalador integrado) o **Recordar más tarde** (24 h).
 
 ### 📥 Descargas offline completas y playlist local inteligente
@@ -103,7 +103,7 @@ Cambia al instante entre tres estilos desde **Ajustes → Personalización y apa
 
 1. Descarga el último archivo `RustMusic-vX.Y.Z.apk` desde [**Releases**](https://github.com/como-cuando-que/rust-music/releases/latest).
 2. Instálalo en cualquier dispositivo **Android 8.0+** (`arm64-v8a`, `armeabi-v7a` o `x86_64` — APK universal).
-3. Las futuras actualizaciones se detectan automáticamente cada 12 horas (con aviso para **Descargar** o **Recordar más tarde** dentro de la app).
+3. Las futuras actualizaciones se detectan automáticamente según el intervalo elegido (**12 h**, diario, semanal, mensual o personalizado) o manualmente desde *Ajustes → Acerca de* (con aviso para **Descargar** o **Recordar más tarde** dentro de la app).
 
 ---
 

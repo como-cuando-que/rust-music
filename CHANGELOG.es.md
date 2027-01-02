@@ -7,6 +7,17 @@ Todos los cambios notables de **Rust Music** se documentan en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/),
 y este proyecto sigue [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [0.5.2] - 2027-01-02
+
+### Corregido
+- **Bug de `HTTP 304 Not Modified` en el actualizador automático:** corregido `AppUpdater.checkForUpdates()` para no devolver «al día» en respuestas `304` tras reiniciarse la app y perderse el estado en RAM (lo que ocultaba versiones nuevas ya publicadas). Ahora los metadatos de la última release se persisten localmente (`cachedLatestReleaseJson` + `AppUpdater.hydrateFromCache()`) y solo se envía `If-None-Match` cuando existe caché válida.
+- **Aviso inmediato al abrir y limpieza de posposiciones:** `YtMusicRoot` vuelve a mostrar el diálogo de actualización si existe una versión más reciente guardada y no pospuesta sin esperar al siguiente ciclo de red, limpia posposiciones obsoletas al actualizar o al aparecer una versión superior y reinicia la referencia al APK descargado si cambia el tag.
+- **Manejo de límites de GitHub:** mensaje claro en español cuando GitHub responde `HTTP 403` o `429`.
+
+### Añadido
+- **Botón manual «Buscar actualizaciones ahora»:** añadido en *Ajustes → Acerca de* para omitir el intervalo automático y consultar GitHub Releases al instante.
+- **Intervalo de verificación configurable:** conectado `UpdateCheckInterval` en *Ajustes → Acerca de* con **Cada 12 h**, **Diario**, **Semanal**, **Mensual** y **Personalizado** (`1 h` a `30 días` mediante `AdaptiveInTreeDialog` en el portal raíz).
+
 ## [0.5.1] - 2027-01-02
 
 ### Corregido

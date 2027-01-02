@@ -57,6 +57,66 @@ object AppUpdater {
         _pendingUpdate.value = info
     }
 
+    private fun serializeReleaseInfo(info: ReleaseUpdateInfo): String {
+        return JSONObject().apply {
+            put("tagName", info.tagName)
+            put("versionName", info.versionName)
+            put("title", info.title)
+            put("releaseNotes", info.releaseNotes)
+            put("htmlUrl", info.htmlUrl)
+            if (info.apkDownloadUrl != null) {
+                put("apkDownloadUrl", info.apkDownloadUrl)
+            } else {
+                put("apkDownloadUrl", JSONObject.NULL)
+            }
+            put("apkFileName", info.apkFileName)
+            put("apkSizeBytes", info.apkSizeBytes)
+        }.toString()
+    }
+
+    private fun deserializeReleaseInfo(raw: String): ReleaseUpdateInfo? {
+        if (raw.isBlank()) return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            val tagName = obj.optString("tagName").trim()
+            if (tagName.isBlank()) return@runCatching null
+            val apkUrl = if (obj.isNull("apkDownloadUrl")) {
+                null
+            } else {
+                obj.optString("apkDownloadUrl").trim().ifBlank { null }
+            }
+            ReleaseUpdateInfo(
+                tagName = tagName,
+                versionName = obj.optString("versionName").ifBlank { tagName.removePrefix("v").removePrefix("V") },
+                title = obj.optString("title").ifBlank { "Rust Music $tagName" },
+                releaseNotes = obj.optString("releaseNotes"),
+                htmlUrl = obj.optString("htmlUrl").ifBlank { "https://github.com/${BuildConfig.GITHUB_REPO}/releases" },
+                apkDownloadUrl = apkUrl,
+                apkFileName = obj.optString("apkFileName").ifBlank { "RustMusic-$tagName.apk" },
+                apkSizeBytes = obj.optLong("apkSizeBytes", 0L)
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * Restores a previously discovered update from persistent storage on startup
+     * and clears obsolete snooze state once the app has been upgraded.
+     */
+    fun hydrateFromCache(currentVersion: String = BuildConfig.VERSION_NAME) {
+        val s = AppSettingsStore.current
+        val cached = deserializeReleaseInfo(s.cachedLatestReleaseJson)
+        if (cached != null && compareSemVer(cached.tagName, currentVersion) > 0) {
+            _pendingUpdate.value = cached
+        } else {
+            _pendingUpdate.value = null
+            if (s.updateSnoozedTag.isNotBlank() && compareSemVer(s.updateSnoozedTag, currentVersion) <= 0) {
+                AppSettingsStore.update {
+                    it.copy(updateSnoozedTag = "", updateSnoozedUntilMs = 0L)
+                }
+            }
+        }
+    }
+
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -70,20 +130,20 @@ object AppUpdater {
     private var cachedTagBlocks: Pair<String, List<ReleaseNoteBlock>>? = null
 
     private const val LOCAL_CURRENT_NOTES_ES = """### Corregido
-- **Crashes por recursión circular de Liquid Glass (`HazeState`):** añadido un **Portal Raíz de Modales** (`RootModalPortalState`) en `YtMusicRoot` y una guarda anti-recursión (`LocalActiveHazeSource`) para los 9 diálogos abiertos desde pantallas hijas de `NavHost`: *Renovar lista de descargas* (dentro y fuera de la playlist y en Ajustes), *Novedades de esta versión*, *Fuente preferida fija*, *Límite personalizado* y *Crear / Eliminar playlists*.
-- **Detección inmediata y persistente de «Inicio sin conexión»:** `NetworkMonitor` marca desconexión al instante en `onLost` (sin esperar a que caiga una petición) con revalidación diferida de 400 ms, y `AppScreenCache.isConfirmedOffline` evita que *Inicio* regrese al menú online viejo al entrar y salir de la playlist *Descargas*.
+- **Actualizador automático y `HTTP 304 Not Modified`:** corregido el fallo por el que `304` se interpretaba como «al día» cuando el caché en memoria se limpiaba al reiniciar la app, ocultando versiones nuevas ya publicadas. Ahora la última release detectada se persiste localmente (`hydrateFromCache`) y el aviso vuelve a mostrarse si no está pospuesto.
+- **Aviso inmediato al abrir la app:** `YtMusicRoot` ahora muestra el diálogo de actualización si hay una versión más reciente guardada en caché y no pospuesta, incluso antes de cumplirse el siguiente intervalo de red.
 
-### Mejorado
-- **Apartados de *Inicio sin conexión* sin listas repetidas:** ahora oculta los 4 chips online sin uso y organiza tus descargas en 4 secciones distintas alimentadas por SQLite (*Selección rápida sin conexión* barajada al refrescar, *Tus favoritas descargadas*, *Mixes por artista en tu dispositivo* y *Álbumes y recién descargadas*).
-- **Diseño de apartados en *Inicio* agrupado:** reducido de decenas de títulos dinámicos a **5 categorías claras** (*Selección rápida*, *Volver a escuchar y favoritos*, *Mixes y playlists*, *Vídeos musicales* y *Álbumes, tendencias y lanzamientos*)."""
+### Añadido
+- **Botón manual «Buscar actualizaciones ahora»:** añadido en *Ajustes → Acerca de* para forzar una comprobación directa contra GitHub sin esperar al siguiente intervalo automático.
+- **Intervalo de verificación configurable:** elige entre **Cada 12 h**, **Diario**, **Semanal**, **Mensual** o **Personalizado** (horas o días, de `1 h` a `30 días`) desde *Ajustes → Acerca de*."""
 
     private const val LOCAL_CURRENT_NOTES_EN = """### Fixed
-- **Liquid Glass circular `HazeState` crashes:** introduced a **Root Modal Portal** (`RootModalPortalState`) in `YtMusicRoot` plus a cycle-prevention guard (`LocalActiveHazeSource`) fixing all 9 dialogs opened from screens inside `NavHost`: *Renew Downloads list* (inside/outside the playlist and in Settings), *What's New*, *Fixed Lyrics Source*, *Custom Limit*, and *Create / Delete playlists*.
-- **Immediate & persistent offline Home detection:** `NetworkMonitor` now marks offline immediately on `onLost` with a 400 ms debounced handoff re-check, and `AppScreenCache.isConfirmedOffline` keeps *Home* in offline mode when returning from the *Downloads* playlist until connectivity truly returns.
+- **Automatic updater `HTTP 304 Not Modified` bug:** fixed an issue where `304` was treated as "up to date" after in-memory state was cleared on process restart, hiding already published updates. The latest discovered release is now persisted locally (`hydrateFromCache`) so updates survive restarts cleanly.
+- **Cold-start update prompt:** `YtMusicRoot` now surfaces a persisted non-snoozed update on launch without waiting for the next network check window.
 
-### Changed
-- **Distinct non-duplicate offline Home sections:** hides the 4 unused online tabs while offline and organizes downloads into 4 genuinely distinct sections powered by SQLite (*Offline Quick Picks* reshuffled on pull-to-refresh, *Your Downloaded Favorites*, *On-Device Artist Mixes*, and *Albums & Recently Downloaded*).
-- **Grouped Home shelf layout settings:** consolidated the growing list of dynamic shelf titles into **5 clean categories** (*Quick Picks & Suggestions*, *Listen Again & Favorites*, *Mixes & Playlists*, *Music Videos*, and *Albums, Trends & Releases*)."""
+### Added
+- **Manual "Check for updates now" button:** added under *Settings → About* to force an immediate GitHub Releases check.
+- **Configurable auto-check interval:** choose between **Every 12 h**, **Daily**, **Weekly**, **Monthly**, or **Custom** (`1 h` to `30 days`) under *Settings → About*."""
 
     private fun extractLocalizedMarkdown(
         rawMarkdown: String,
@@ -309,33 +369,51 @@ object AppUpdater {
     suspend fun checkForUpdates(
         currentVersion: String = BuildConfig.VERSION_NAME,
         repo: String = BuildConfig.GITHUB_REPO,
-        ifNoneMatch: String? = null
+        forceRefresh: Boolean = false
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
         runCatching {
+            val s = AppSettingsStore.current
+            val cachedInfo = deserializeReleaseInfo(s.cachedLatestReleaseJson)
             val reqBuilder = Request.Builder()
                 .url("https://api.github.com/repos/$repo/releases/latest")
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "RustMusic/$currentVersion")
-            if (!ifNoneMatch.isNullOrBlank()) {
-                reqBuilder.header("If-None-Match", ifNoneMatch)
+            if (!forceRefresh && cachedInfo != null && s.updateLatestEtag.isNotBlank()) {
+                reqBuilder.header("If-None-Match", s.updateLatestEtag)
             }
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (resp.code == 304) {
-                    return@withContext UpdateCheckResult.UpToDate(currentVersion, null)
+                    AppSettingsStore.update { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
+                    return@withContext if (cachedInfo != null && compareSemVer(cachedInfo.tagName, currentVersion) > 0) {
+                        _pendingUpdate.value = cachedInfo
+                        UpdateCheckResult.UpdateAvailable(cachedInfo)
+                    } else {
+                        _pendingUpdate.value = null
+                        UpdateCheckResult.UpToDate(currentVersion, cachedInfo?.tagName)
+                    }
+                }
+                if (resp.code == 403 || resp.code == 429) {
+                    return@withContext UpdateCheckResult.Error("Límite de peticiones de GitHub alcanzado. Intenta más tarde.")
                 }
                 if (resp.code == 404) {
+                    AppSettingsStore.update { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
+                    _pendingUpdate.value = null
                     return@withContext UpdateCheckResult.UpToDate(currentVersion, null)
                 }
                 if (!resp.isSuccessful) {
                     return@withContext UpdateCheckResult.Error("Error HTTP ${resp.code} al consultar GitHub")
                 }
-                resp.header("ETag")?.takeIf { it.isNotBlank() }?.let { etag ->
-                    AppSettingsStore.update { it.copy(updateLatestEtag = etag) }
-                }
+                val newEtag = resp.header("ETag")?.takeIf { it.isNotBlank() }
                 val body = resp.body?.string().orEmpty()
                 val json = JSONObject(body)
                 val tagName = json.optString("tag_name").trim()
                 if (tagName.isBlank()) {
+                    AppSettingsStore.update {
+                        it.copy(
+                            lastUpdateCheckMs = System.currentTimeMillis(),
+                            updateLatestEtag = newEtag ?: it.updateLatestEtag
+                        )
+                    }
                     _pendingUpdate.value = null
                     return@withContext UpdateCheckResult.UpToDate(currentVersion, null)
                 }
@@ -361,17 +439,31 @@ object AppUpdater {
                 }
 
                 val versionClean = tagName.removePrefix("v").removePrefix("V")
-                if (compareSemVer(tagName, currentVersion) > 0) {
-                    val info = ReleaseUpdateInfo(
-                        tagName = tagName,
-                        versionName = versionClean,
-                        title = title,
-                        releaseNotes = notes,
-                        htmlUrl = htmlUrl,
-                        apkDownloadUrl = apkUrl,
-                        apkFileName = apkName,
-                        apkSizeBytes = apkSize
+                val info = ReleaseUpdateInfo(
+                    tagName = tagName,
+                    versionName = versionClean,
+                    title = title,
+                    releaseNotes = notes,
+                    htmlUrl = htmlUrl,
+                    apkDownloadUrl = apkUrl,
+                    apkFileName = apkName,
+                    apkSizeBytes = apkSize
+                )
+                val isNewer = compareSemVer(tagName, currentVersion) > 0
+                val serialized = serializeReleaseInfo(info)
+                AppSettingsStore.update { cur ->
+                    val clearSnooze = isNewer &&
+                        cur.updateSnoozedTag.isNotBlank() &&
+                        compareSemVer(tagName, cur.updateSnoozedTag) > 0
+                    cur.copy(
+                        lastUpdateCheckMs = System.currentTimeMillis(),
+                        updateLatestEtag = newEtag ?: cur.updateLatestEtag,
+                        cachedLatestReleaseJson = serialized,
+                        updateSnoozedTag = if (clearSnooze) "" else cur.updateSnoozedTag,
+                        updateSnoozedUntilMs = if (clearSnooze) 0L else cur.updateSnoozedUntilMs
                     )
+                }
+                if (isNewer) {
                     _pendingUpdate.value = info
                     UpdateCheckResult.UpdateAvailable(info)
                 } else {
