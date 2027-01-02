@@ -3,6 +3,7 @@ pub mod models;
 pub mod queue;
 pub mod storage;
 
+use crate::innertube::artwork::fetch_animated_artwork;
 use crate::innertube::auth::AuthSession;
 use crate::innertube::lyrics::{
     fetch_lyrics, fetch_lyrics_with_options, probe_all_lyrics_providers,
@@ -19,9 +20,10 @@ use crate::innertube::stream::{
 };
 use crate::innertube::InnerTubeClient;
 use crate::models::{
-    AccountInfo, AlbumDetail, ArtistDetail, BrowseCard, HomePage, LocalPlaylist,
-    LyricsProviderCandidate, LyricsQueryOptions, LyricsResult, PlaylistDetail, QueueState,
-    SearchFilter, SearchResult, StreamInfo, Track, YtMusicError,
+    AccountInfo, AlbumDetail, AnimatedArtwork, ArtistDetail, BrowseCard, DownloadOrigin,
+    DownloadStatus, DownloadedTrack, HomePage, ItemKind, LocalPlaylist, LyricsProviderCandidate,
+    LyricsQueryOptions, LyricsResult, PlaylistDetail, QueueState, SearchFilter, SearchResult,
+    StreamInfo, Track, YtMusicError,
 };
 use crate::queue::QueueManager;
 use crate::storage::Storage;
@@ -41,13 +43,15 @@ fn generate_cpn() -> String {
         .collect()
 }
 
+type TrackingUrls = (Option<String>, Option<String>);
+
 #[derive(uniffi::Object)]
 pub struct YtMusicEngine {
     rt: Runtime,
     client: InnerTubeClient,
     stream_cache: StreamCache,
     lyrics_cache: LyricsCache,
-    tracking_cache: RwLock<HashMap<String, (Option<String>, Option<String>)>>,
+    tracking_cache: RwLock<HashMap<String, TrackingUrls>>,
     cpn_map: RwLock<HashMap<String, String>>,
     storage: Storage,
     queue: QueueManager,
@@ -58,7 +62,7 @@ impl YtMusicEngine {
     #[uniffi::constructor]
     pub fn new(db_path: String, hl: String, gl: String) -> Result<Arc<Self>, YtMusicError> {
         let rt = Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(4)
             .enable_all()
             .build()
             .map_err(|e| YtMusicError::Network(format!("Tokio runtime init failed: {e}")))?;
@@ -627,6 +631,276 @@ impl YtMusicEngine {
 
     pub fn clear_search_history(&self) -> Result<(), YtMusicError> {
         self.storage.clear_search_history()
+    }
+
+    // --- Offline Downloads & Exclusive Local Downloads Playlist ---
+
+    pub fn ensure_downloads_playlist(&self) -> Result<LocalPlaylist, YtMusicError> {
+        self.storage.ensure_downloads_playlist()
+    }
+
+    pub fn get_downloads_playlist_id(&self) -> Result<Option<i64>, YtMusicError> {
+        self.storage.get_downloads_playlist_id()
+    }
+
+    pub fn register_download_track(
+        &self,
+        track: Track,
+        origin: DownloadOrigin,
+    ) -> Result<DownloadedTrack, YtMusicError> {
+        self.storage.register_download_track(&track, origin)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_download_status(
+        &self,
+        video_id: String,
+        status: DownloadStatus,
+        file_path: Option<String>,
+        cover_path: Option<String>,
+        mime_type: Option<String>,
+        bitrate: u64,
+        file_size_bytes: u64,
+    ) -> Result<(), YtMusicError> {
+        self.storage.update_download_status(
+            &video_id,
+            status,
+            file_path.as_deref(),
+            cover_path.as_deref(),
+            mime_type.as_deref(),
+            bitrate,
+            file_size_bytes,
+        )
+    }
+
+    pub fn remove_downloaded_track(
+        &self,
+        video_id: String,
+    ) -> Result<Option<DownloadedTrack>, YtMusicError> {
+        self.storage.remove_downloaded_track(&video_id)
+    }
+
+    pub fn get_downloaded_tracks(&self) -> Result<Vec<DownloadedTrack>, YtMusicError> {
+        self.storage.get_downloaded_tracks()
+    }
+
+    pub fn compute_auto_download_deficit(&self, target_limit: u32) -> Result<u32, YtMusicError> {
+        self.storage.compute_auto_download_deficit(target_limit)
+    }
+
+    pub fn clear_downloads_for_regeneration(
+        &self,
+        include_manual: bool,
+    ) -> Result<Vec<DownloadedTrack>, YtMusicError> {
+        self.storage.clear_downloads_for_regeneration(include_manual)
+    }
+
+    pub fn collect_auto_download_candidates(
+        &self,
+        count: u32,
+        exclude_ids: Vec<String>,
+    ) -> Result<Vec<Track>, YtMusicError> {
+        let target = count as usize;
+        if target == 0 {
+            return Ok(vec![]);
+        }
+
+        let mut excluded: std::collections::HashSet<String> = exclude_ids.into_iter().collect();
+        if let Ok(existing) = self.storage.get_downloaded_tracks() {
+            for d in existing {
+                if d.status != DownloadStatus::Failed {
+                    excluded.insert(d.track.video_id);
+                }
+            }
+        }
+
+        let mut picked: Vec<Track> = Vec::with_capacity(target);
+        let mut seed_ids: Vec<String> = Vec::new();
+        let push_track =
+            |tr: Track, out: &mut Vec<Track>, excl: &mut std::collections::HashSet<String>, seeds: &mut Vec<String>| {
+                if out.len() >= target || tr.video_id.trim().is_empty() {
+                    return;
+                }
+                if seeds.len() < 24 && !seeds.contains(&tr.video_id) {
+                    seeds.push(tr.video_id.clone());
+                }
+                if excl.insert(tr.video_id.clone()) {
+                    out.push(tr);
+                }
+            };
+
+        // 1. Local likes & local play history (instant)
+        if let Ok(likes) = self.storage.get_liked_tracks() {
+            for tr in likes {
+                push_track(tr, &mut picked, &mut excluded, &mut seed_ids);
+            }
+        }
+        if picked.len() < target {
+            if let Ok(hist) = self.storage.get_play_history(100) {
+                for tr in hist {
+                    push_track(tr, &mut picked, &mut excluded, &mut seed_ids);
+                }
+            }
+        }
+
+        // 2. Remote Google likes & history if signed in
+        if self.client.is_signed_in() && picked.len() < target {
+            if let Ok(rem_likes) = self.get_remote_liked_tracks() {
+                for tr in rem_likes {
+                    push_track(tr, &mut picked, &mut excluded, &mut seed_ids);
+                }
+            }
+            if picked.len() < target {
+                if let Ok(rem_hist) = self.get_remote_history() {
+                    for tr in rem_hist {
+                        push_track(tr, &mut picked, &mut excluded, &mut seed_ids);
+                    }
+                }
+            }
+        }
+
+        // 3. Home & Explore shelves (also yields fresh radio seeds)
+        if picked.len() < target {
+            if let Ok(home) = self.get_home() {
+                let mut cont = home.continuation;
+                let mut shelves = home.shelves;
+                let mut hops = 0u8;
+                while picked.len() < target && hops < 2 {
+                    let Some(tok) = cont.take().filter(|s| !s.is_empty()) else {
+                        break;
+                    };
+                    if let Ok(next_page) = self.get_home_continuation(tok) {
+                        shelves.extend(next_page.shelves);
+                        cont = next_page.continuation;
+                    }
+                    hops += 1;
+                }
+                for shelf in shelves {
+                    for card in shelf.items {
+                        if matches!(card.kind, ItemKind::Song | ItemKind::Video) {
+                            if let Some(vid) = card.video_id {
+                                let artist = card
+                                    .subtitle
+                                    .split('•')
+                                    .map(str::trim)
+                                    .find(|s| !s.is_empty())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let tr = Track {
+                                    video_id: vid,
+                                    title: card.title,
+                                    artists: if artist.is_empty() {
+                                        vec![]
+                                    } else {
+                                        vec![crate::models::ArtistRef {
+                                            name: artist.clone(),
+                                            browse_id: card.artist_browse_id,
+                                        }]
+                                    },
+                                    artist_display: artist,
+                                    album_title: None,
+                                    album_browse_id: None,
+                                    duration_ms: card
+                                        .duration_text
+                                        .as_deref()
+                                        .and_then(crate::innertube::parser::parse_duration_ms),
+                                    duration_text: card.duration_text,
+                                    thumbnail_url: card.thumbnail_url,
+                                    is_explicit: false,
+                                };
+                                push_track(tr, &mut picked, &mut excluded, &mut seed_ids);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if picked.len() < target {
+            if let Ok(explore) = self.get_explore() {
+                for shelf in explore.shelves {
+                    for card in shelf.items {
+                        if matches!(card.kind, ItemKind::Song | ItemKind::Video) {
+                            if let Some(vid) = card.video_id {
+                                let artist = card
+                                    .subtitle
+                                    .split('•')
+                                    .map(str::trim)
+                                    .find(|s| !s.is_empty())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let tr = Track {
+                                    video_id: vid,
+                                    title: card.title,
+                                    artists: if artist.is_empty() {
+                                        vec![]
+                                    } else {
+                                        vec![crate::models::ArtistRef {
+                                            name: artist.clone(),
+                                            browse_id: card.artist_browse_id,
+                                        }]
+                                    },
+                                    artist_display: artist,
+                                    album_title: None,
+                                    album_browse_id: None,
+                                    duration_ms: card
+                                        .duration_text
+                                        .as_deref()
+                                        .and_then(crate::innertube::parser::parse_duration_ms),
+                                    duration_text: card.duration_text,
+                                    thumbnail_url: card.thumbnail_url,
+                                    is_explicit: false,
+                                };
+                                push_track(tr, &mut picked, &mut excluded, &mut seed_ids);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Iterative radio expansion until target is filled (handles 100-500+ limits)
+        let mut used_seeds: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seed_cursor = 0usize;
+        let mut radio_hops = 0usize;
+        while picked.len() < target && seed_cursor < seed_ids.len() && radio_hops < 16 {
+            let seed = seed_ids[seed_cursor].clone();
+            seed_cursor += 1;
+            if !used_seeds.insert(seed.clone()) {
+                continue;
+            }
+            radio_hops += 1;
+            if let Ok(radio) = self.get_radio_queue(seed) {
+                for tr in radio {
+                    if seed_ids.len() < 48 && !used_seeds.contains(&tr.video_id) {
+                        seed_ids.push(tr.video_id.clone());
+                    }
+                    push_track(tr, &mut picked, &mut excluded, &mut seed_ids);
+                    if picked.len() >= target {
+                        break;
+                    }
+                }
+            }
+        }
+
+        Ok(picked)
+    }
+
+    // --- Animated Album Artwork (Apple Music public HLS) ---
+
+    pub fn get_animated_artwork(
+        &self,
+        title: String,
+        artist: String,
+        album_title: Option<String>,
+    ) -> Option<AnimatedArtwork> {
+        self.rt.block_on(fetch_animated_artwork(
+            &self.client,
+            &self.storage,
+            &title,
+            &artist,
+            album_title.as_deref(),
+        ))
     }
 }
 

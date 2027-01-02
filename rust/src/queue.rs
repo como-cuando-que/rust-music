@@ -38,10 +38,10 @@ impl QueueManager {
 
     pub fn append_tracks(&self, tracks: Vec<Track>) -> QueueState {
         let mut q = self.inner.write();
-        let existing: std::collections::HashSet<String> =
+        let mut existing: std::collections::HashSet<String> =
             q.tracks.iter().map(|t| t.video_id.clone()).collect();
         for t in tracks {
-            if !existing.contains(&t.video_id) {
+            if existing.insert(t.video_id.clone()) {
                 q.tracks.push(t);
             }
         }
@@ -168,6 +168,12 @@ impl QueueManager {
     }
 }
 
+impl Default for QueueManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn snapshot(q: &QueueInner) -> QueueState {
     QueueState {
         tracks: q.tracks.clone(),
@@ -220,5 +226,11 @@ mod tests {
         let st = qm.cycle_repeat_mode();
         assert_eq!(st.repeat_mode, RepeatMode::One);
         assert_eq!(qm.next_index(), Some(0));
+
+        // Duplicate tracks inside the same batch must be deduplicated
+        let st = qm.append_tracks(vec![mk("dup"), mk("dup"), mk("uniq")]);
+        let dup_count = st.tracks.iter().filter(|t| t.video_id == "dup").count();
+        assert_eq!(dup_count, 1);
+        assert!(st.tracks.iter().any(|t| t.video_id == "uniq"));
     }
 }

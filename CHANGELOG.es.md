@@ -7,6 +7,21 @@ Todos los cambios notables de **Rust Music** se documentan en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/),
 y este proyecto sigue [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [0.4.0] - 2027-01-01
+
+### Añadido
+- **Descargas de música sin conexión (habilitadas por defecto):** descarga canciones individuales, álbumes y playlists completas desde el primer momento en almacenamiento dedicado (`filesDir/downloads/`) fuera de la caché LRU para que nunca se borren solas. Las pistas completadas se reproducen directamente desde disco (`OfflineAwareDataSource`) sin consumir red y muestran la insignia `OFFLINE`.
+- **Playlist local exclusiva y descarga automática inteligente:** interruptor opcional en *Ajustes → Descargas y sin conexión* gestionado sobre una playlist **100% local y protegida («Descargas»)** que nunca se crea en Google. Permite elegir un límite desde **50 canciones hacia arriba** (`50, 75, 100, 150, 200, 300, 500` o valor personalizado `≥ 50`). Toda descarga manual se agrega automáticamente a esa lista (y promueve pistas `AUTO` a `Propia` para protegerlas); al ampliar el límite solo se descargan las restantes para completar la meta (`max(0, límite - total)`).
+- **Regeneración de lista (conservar o borrar descargas propias):** borra y genera una lista nueva bajo demanda o programada (*Nunca / Semanal / Cada 15 días / Mensual*), eligiendo si **conservar tus descargas propias** o **borrar toda la lista** antes de rellenarla.
+- **Carátulas animadas (Apple Music HLS):** nuevo módulo en Rust (`innertube/artwork.rs`) que resuelve streams `.m3u8` públicos (`1:1` cuadrada y `3:4` vertical) con caché en SQLite. Se reproducen en silencio en un `TextureView` (`media3-exoplayer-hls`) con fundido inferior estilo Apple Music solo mientras el reproductor está abierto, incluyendo opción *solo con Wi-Fi*.
+
+### Cambiado
+- **Núcleo Rust y precarga inteligente:** ampliado el runtime de Tokio de 2 a 4 hilos, añadidas migraciones no destructivas en SQLite para conservar múltiples artistas (`artists_json`) e `is_explicit` en *Me gusta*, *Historial* y *Playlists locales*, y actualizado `TrackPreloader` para omitir canciones ya descargadas y la precarga lineal con *Aleatorio* activo.
+- **Protección de playlists locales:** añadido diálogo de confirmación antes de eliminar playlists locales en *Biblioteca* y protegida la playlist exclusiva *Descargas* contra borrado accidental.
+
+### Corregido
+- **Estabilidad de cola y sesiones:** corregido el desfase de índices entre Rust y ExoPlayer al intentar añadir una canción ya existente en la cola, corregida la deduplicación dentro del mismo lote en `QueueManager::append_tracks`, persistido `savedStartOffset` en `PlaybackSessionStore` para restaurar correctamente colas de más de 80 canciones tras recrearse el proceso y eliminadas todas las advertencias de `cargo clippy`.
+
 ## [0.3.0] - 2027-01-01
 
 ### Añadido
@@ -71,6 +86,7 @@ y este proyecto sigue [Versionado Semántico (SemVer)](https://semver.org/lang/e
 - **Inicio de sesión con Google** mediante WebView y firma `SAPISIDHASH`.
 - **Apartado «Acerca de» y actualizador integrado** desde GitHub Releases.
 
+[0.4.0]: https://github.com/como-cuando-que/rust-music/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/como-cuando-que/rust-music/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/como-cuando-que/rust-music/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/como-cuando-que/rust-music/compare/v0.1.1...v0.2.0

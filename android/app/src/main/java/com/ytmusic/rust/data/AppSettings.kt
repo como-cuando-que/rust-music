@@ -20,6 +20,15 @@ enum class UpdateCheckInterval(val label: String, val intervalMs: Long) {
     MANUAL("Solo manual", 0L)
 }
 
+enum class AutoDownloadRegenerateInterval(val label: String, val intervalMs: Long) {
+    NEVER("Nunca", 0L),
+    WEEKLY("Semanal", 7L * 24 * 60 * 60 * 1000),
+    BIWEEKLY("Cada 15 días", 15L * 24 * 60 * 60 * 1000),
+    MONTHLY("Mensual", 30L * 24 * 60 * 60 * 1000)
+}
+
+val AUTO_DOWNLOAD_PRESET_LIMITS: List<Int> = listOf(50, 75, 100, 150, 200, 300, 500)
+
 enum class VisualStyle(val label: String) {
     LIQUID_GLASS("Liquid Glass"),
     MATERIAL_YOU("Material You"),
@@ -203,7 +212,16 @@ data class PlayerSettings(
     val simpMusicApiUrl: String = "",
     val updateCheckInterval: UpdateCheckInterval = UpdateCheckInterval.DAILY,
     val lastUpdateCheckMs: Long = 0L,
-    val dismissedUpdateTag: String = ""
+    val dismissedUpdateTag: String = "",
+    val downloadsEnabled: Boolean = true,
+    val autoDownloadEnabled: Boolean = false,
+    val autoDownloadLimit: Int = 50,
+    val downloadWifiOnly: Boolean = true,
+    val autoDownloadRegenerateInterval: AutoDownloadRegenerateInterval = AutoDownloadRegenerateInterval.NEVER,
+    val autoDownloadRegenKeepManual: Boolean = true,
+    val lastAutoDownloadRegenMs: Long = 0L,
+    val animatedCoversEnabled: Boolean = true,
+    val animatedCoversWifiOnly: Boolean = false
 ) {
     val liquidGlassEnabled: Boolean
         get() = visualStyle == VisualStyle.LIQUID_GLASS
@@ -267,6 +285,15 @@ object AppSettingsStore {
     private const val KEY_UPDATE_CHECK_INTERVAL = "update_check_interval"
     private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
     private const val KEY_DISMISSED_UPDATE_TAG = "dismissed_update_tag"
+    private const val KEY_DOWNLOADS_ENABLED = "downloads_enabled"
+    private const val KEY_AUTO_DOWNLOAD_ENABLED = "auto_download_enabled"
+    private const val KEY_AUTO_DOWNLOAD_LIMIT = "auto_download_limit"
+    private const val KEY_DOWNLOAD_WIFI_ONLY = "download_wifi_only"
+    private const val KEY_AUTO_DL_REGEN_INTERVAL = "auto_download_regen_interval"
+    private const val KEY_AUTO_DL_REGEN_KEEP_MANUAL = "auto_download_regen_keep_manual"
+    private const val KEY_LAST_AUTO_DL_REGEN_MS = "last_auto_download_regen_ms"
+    private const val KEY_ANIMATED_COVERS_ENABLED = "animated_covers_enabled"
+    private const val KEY_ANIMATED_COVERS_WIFI_ONLY = "animated_covers_wifi_only"
 
     private var prefs: SharedPreferences? = null
     private val _state = MutableStateFlow(PlayerSettings())
@@ -336,6 +363,10 @@ object AppSettingsStore {
             ?.let { name -> UpdateCheckInterval.entries.firstOrNull { it.name == name } }
             ?: UpdateCheckInterval.DAILY
 
+        val autoDlRegenInterval = sp.getString(KEY_AUTO_DL_REGEN_INTERVAL, null)
+            ?.let { name -> AutoDownloadRegenerateInterval.entries.firstOrNull { it.name == name } }
+            ?: AutoDownloadRegenerateInterval.NEVER
+
         val shelfStylesMap = mutableMapOf<String, HomeShelfStyle>()
         sp.getString(KEY_HOME_SHELF_STYLES, null)
             ?.split("\n")
@@ -394,7 +425,16 @@ object AppSettingsStore {
             simpMusicApiUrl = sp.getString(KEY_SM_URL, "") ?: "",
             updateCheckInterval = updateInterval,
             lastUpdateCheckMs = sp.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L),
-            dismissedUpdateTag = sp.getString(KEY_DISMISSED_UPDATE_TAG, "") ?: ""
+            dismissedUpdateTag = sp.getString(KEY_DISMISSED_UPDATE_TAG, "") ?: "",
+            downloadsEnabled = sp.getBoolean(KEY_DOWNLOADS_ENABLED, true),
+            autoDownloadEnabled = sp.getBoolean(KEY_AUTO_DOWNLOAD_ENABLED, false),
+            autoDownloadLimit = sp.getInt(KEY_AUTO_DOWNLOAD_LIMIT, 50).coerceAtLeast(50),
+            downloadWifiOnly = sp.getBoolean(KEY_DOWNLOAD_WIFI_ONLY, true),
+            autoDownloadRegenerateInterval = autoDlRegenInterval,
+            autoDownloadRegenKeepManual = sp.getBoolean(KEY_AUTO_DL_REGEN_KEEP_MANUAL, true),
+            lastAutoDownloadRegenMs = sp.getLong(KEY_LAST_AUTO_DL_REGEN_MS, 0L),
+            animatedCoversEnabled = sp.getBoolean(KEY_ANIMATED_COVERS_ENABLED, true),
+            animatedCoversWifiOnly = sp.getBoolean(KEY_ANIMATED_COVERS_WIFI_ONLY, false)
         )
     }
 
@@ -440,6 +480,15 @@ object AppSettingsStore {
             putString(KEY_UPDATE_CHECK_INTERVAL, next.updateCheckInterval.name)
             putLong(KEY_LAST_UPDATE_CHECK_MS, next.lastUpdateCheckMs)
             putString(KEY_DISMISSED_UPDATE_TAG, next.dismissedUpdateTag)
+            putBoolean(KEY_DOWNLOADS_ENABLED, next.downloadsEnabled)
+            putBoolean(KEY_AUTO_DOWNLOAD_ENABLED, next.autoDownloadEnabled)
+            putInt(KEY_AUTO_DOWNLOAD_LIMIT, next.autoDownloadLimit.coerceAtLeast(50))
+            putBoolean(KEY_DOWNLOAD_WIFI_ONLY, next.downloadWifiOnly)
+            putString(KEY_AUTO_DL_REGEN_INTERVAL, next.autoDownloadRegenerateInterval.name)
+            putBoolean(KEY_AUTO_DL_REGEN_KEEP_MANUAL, next.autoDownloadRegenKeepManual)
+            putLong(KEY_LAST_AUTO_DL_REGEN_MS, next.lastAutoDownloadRegenMs)
+            putBoolean(KEY_ANIMATED_COVERS_ENABLED, next.animatedCoversEnabled)
+            putBoolean(KEY_ANIMATED_COVERS_WIFI_ONLY, next.animatedCoversWifiOnly)
             apply()
         }
     }

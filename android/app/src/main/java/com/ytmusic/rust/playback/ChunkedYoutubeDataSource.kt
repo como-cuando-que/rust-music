@@ -296,6 +296,19 @@ class ChunkedYoutubeDataSource : BaseDataSource(/* isNetwork = */ true) {
             _lastStreamQuality.value = videoId to label
         }
 
+        fun publishOfflineQuality(videoId: String, mimeType: String?, bitrate: ULong) {
+            val mime = mimeType.orEmpty().lowercase()
+            val codec = when {
+                mime.contains("opus") -> "OPUS"
+                mime.contains("mp4a") || mime.contains("mp4") || mime.contains("aac") -> "AAC"
+                mime.contains("webm") -> "WEBM"
+                else -> "AUDIO"
+            }
+            val kbps = (bitrate.toLong() / 1000L).coerceAtLeast(0L)
+            val label = if (kbps > 0L) "OFFLINE • $codec • $kbps kbps" else "OFFLINE • $codec"
+            _lastStreamQuality.value = videoId to label
+        }
+
         private val sharedHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))

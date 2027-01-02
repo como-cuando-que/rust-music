@@ -59,8 +59,8 @@ Switch instantly between three distinct aesthetics from **Settings → Personali
 - **Material You Expressive (Android 17–18 inspired)** — Stadium-pill navigation bar and chips (`CircleShape`), floating rounded MiniPlayer, elastic shape-morphing Play/Pause button, split-track expressive sliders, and dynamic cover-art color palettes.
 - **Original** — Crisp classic dark theme with **7 background themes** (*AMOLED*, *Charcoal*, *Slate*, *Midnight Blue*, *Night Purple*, *Forest Green*, *Dark Burgundy*) and **8 accent colors**.
 
-### 🎧 Full-Bleed Player & Smart Queue
-- **Apple Music-style full-bleed cover** with a seamless **outward progressive variable blur** (no inward cropping, no separating seam) plus adjustable **cover height** and **fade extension**.
+### 🎧 Full-Bleed Player, Animated Covers & Smart Queue
+- **Apple Music-style full-bleed cover & animated artwork:** Seamless **outward progressive variable blur** (no inward cropping, no separating seam) with adjustable **cover height** and **fade extension**, plus optional silent looping **HLS animated album covers** (`1:1` square & `3:4` tall) powered by `media3-exoplayer-hls` with a *Wi-Fi only* option.
 - **Gesture-first controls:** Swipe horizontally on the cover to skip tracks; swipe down to minimize; swipe up to open the queue.
 - **Power queue management:** Drag-handle (`≡`) reordering, customizable left/right swipe actions (*Remove*, *Play next*, *Toggle like*), long-press context menu, and song details dialog.
 - **Persistent MiniPlayer:** Remembers your last queue, track, and position across app restarts, with **1–3 customizable quick-action buttons**.
@@ -85,6 +85,12 @@ Switch instantly between three distinct aesthetics from **Settings → Personali
 - Checks **GitHub Releases** using strict **SemVer** comparison (`v0.1.1 > v0.1.0`).
 - Configurable automatic check interval: **Daily**, **Weekly**, **Monthly**, or **Manual only** (*Settings → About*).
 - Downloads the APK with live progress percentage, guides you through the Android unknown-sources permission if needed, and launches the system installer in-place (preserving your session and settings).
+
+### 📥 Offline Downloads & Smart Local Playlist
+- **Manual downloads enabled by default** for individual tracks, full albums, and playlists, stored permanently outside the LRU cache (`filesDir/downloads/`) for true offline playback with an `OFFLINE` quality badge.
+- **Optional automatic downloads** into an exclusive local-only playlist (**«Descargas»**, never uploaded to Google) with a configurable minimum limit of **50 tracks and up** (`50`–`500` presets or custom `≥ 50`).
+- **Unified quota logic:** manual downloads automatically join the exclusive playlist (and promote `AUTO` entries to `MANUAL`); raising the limit downloads only the remaining deficit (`max(0, limit - total)`).
+- **Flexible regeneration:** clear and rebuild the playlist on demand or on a schedule (*Never / Weekly / Biweekly / Monthly*), choosing whether to **keep your manual downloads** or **wipe the entire list**.
 
 ---
 
@@ -142,8 +148,8 @@ flowchart LR
     Core --- Queue
 ```
 
-- **`rust/` (`ytmusic_core`)** — InnerTube client, multi-scheme `SAPISIDHASH` authentication, JSON parsers, audio stream resolver (`IOS_PRODUCER` primary with fallbacks), concurrent 9-provider lyrics engine, queue manager, and local SQLite persistence.
-- **`android/` (`com.rustmusic.app`)** — Jetpack Compose UI tuned for 120 Hz scrolling, custom `LiquidGlass` and Material 3 Expressive components, `MediaSessionService`, LRU audio cache, and SemVer GitHub Releases updater (`AppUpdater`).
+- **`rust/` (`ytmusic_core`)** — InnerTube client, multi-scheme `SAPISIDHASH` authentication, JSON parsers, audio stream resolver (`IOS_PRODUCER` primary with fallbacks), Apple Music public HLS motion artwork resolver, concurrent 9-provider lyrics engine, queue manager, and local SQLite persistence (including offline downloads metadata).
+- **`android/` (`com.rustmusic.app`)** — Jetpack Compose UI tuned for 120 Hz scrolling, custom `LiquidGlass` and Material 3 Expressive components, `MediaSessionService`, `TrackDownloadManager` + `OfflineAwareDataSource`, HLS `TextureView` animated cover layer, LRU audio cache, and SemVer GitHub Releases updater (`AppUpdater`).
 - **`scripts/`** — PowerShell scripts for cross-compiling `libytmusic_core.so` (16 KB page-size aligned) and regenerating UniFFI Kotlin bindings.
 
 </details>

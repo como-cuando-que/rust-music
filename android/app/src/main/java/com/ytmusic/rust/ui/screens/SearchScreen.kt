@@ -182,6 +182,8 @@ fun SearchScreen(
     onAddToQueue: (Track) -> Unit,
     onToggleLike: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    onDownloadTrack: (Track) -> Unit = {},
+    onRemoveDownload: (String) -> Unit = {},
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenPlaylist: (String) -> Unit
@@ -1205,6 +1207,8 @@ fun SearchScreen(
                                                 onAddToQueue = { onAddToQueue(tr) },
                                                 onToggleLike = { onToggleLike(tr) },
                                                 onAddToPlaylist = { onAddToPlaylist(tr) },
+                                                onDownload = { onDownloadTrack(tr) },
+                                                onRemoveDownload = { onRemoveDownload(tr.videoId) },
                                                 onOpenArtist = onOpenArtist,
                                                 onOpenAlbum = onOpenAlbum
                                             )

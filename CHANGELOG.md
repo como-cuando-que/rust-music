@@ -7,6 +7,21 @@ All notable changes to **Rust Music** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2027-01-01
+
+### Added
+- **Offline music downloads (enabled by default):** Manual downloads are ready out of the box across tracks, albums, and playlists, saving audio and cover art into dedicated storage (`filesDir/downloads/`) outside ExoPlayer's LRU cache so tracks are never evicted. Completed tracks play directly from disk via `OfflineAwareDataSource` with zero network usage and an `OFFLINE` quality badge.
+- **Exclusive local playlist & smart auto-download:** Optional *Auto-download* toggle under *Settings → Downloads & Offline* backed by a protected local-only playlist (**«Descargas»**, never uploaded to Google). Supports a configurable limit from **50 tracks upward** (`50, 75, 100, 150, 200, 300, 500` presets or custom `≥ 50`). Any manual download automatically joins this playlist (`MANUAL` origin, protecting it or promoting an existing `AUTO` entry); expanding the limit downloads only the remaining deficit (`max(0, limit - total)`).
+- **Playlist regeneration (keep or wipe manual downloads):** Renew the exclusive downloads playlist on demand or on a schedule (*Never / Weekly / Biweekly / Monthly*), choosing whether to **preserve your manual downloads** (`KEEP_MANUAL`) or **wipe the entire list** (`WIPE_ALL`) before generating a fresh mix.
+- **Animated album covers (Apple Music HLS):** New Rust resolver (`innertube/artwork.rs`) fetches public Apple Music motion artwork `.m3u8` streams (`1:1` square and `3:4` tall) with SQLite TTL caching. Rendered silently on a Compose-friendly `TextureView` (`media3-exoplayer-hls`) with Apple Music-style bottom gradient feathering strictly while the player is visible, plus *Wi-Fi only* toggle.
+
+### Changed
+- **Rust core & playback preloader:** Expanded Tokio runtime from 2 to 4 worker threads, added non-destructive SQLite schema migrations to store full `artists_json` and `is_explicit` across *Likes*, *History*, and *Local Playlists*, and updated `TrackPreloader` to skip already-downloaded tracks and linear preloading when *Shuffle* is active.
+- **Local playlist protection:** Added a confirmation dialog before deleting local playlists in *Library* and protected the exclusive Downloads playlist from accidental deletion.
+
+### Fixed
+- **Queue & session reliability:** Fixed Rust/ExoPlayer index desynchronization when adding an already-queued track (`addToQueue` now checks queue growth and notifies cleanly), fixed duplicate `video_id` insertion inside a single batch in `QueueManager::append_tracks`, persisted `savedStartOffset` in `PlaybackSessionStore` so queues larger than 80 tracks restore at the exact index after process recreation, and resolved all `cargo clippy` warnings.
+
 ## [0.3.0] - 2027-01-01
 
 ### Added
@@ -71,6 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Google Account sign-in** via WebView cookie extraction and `SAPISIDHASH` authentication.
 - **About section & in-app updater** powered by GitHub Releases.
 
+[0.4.0]: https://github.com/como-cuando-que/rust-music/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/como-cuando-que/rust-music/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/como-cuando-que/rust-music/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/como-cuando-que/rust-music/compare/v0.1.1...v0.2.0

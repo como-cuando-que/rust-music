@@ -12,8 +12,8 @@ android {
         applicationId = "com.rustmusic.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.3.0"
+        versionCode = 6
+        versionName = "0.4.0"
         buildConfigField("String", "GITHUB_REPO", "\"como-cuando-que/rust-music\"")
         buildConfigField("String", "APP_AUTHOR", "\"como-cuando-que (@como-cuando-que)\"")
 
@@ -77,6 +77,7 @@ dependencies {
 
     // Media3 ExoPlayer + Background MediaSessionService
     implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
     implementation("androidx.media3:media3-common:1.5.1")
     implementation("androidx.media3:media3-datasource:1.5.1")

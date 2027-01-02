@@ -24,6 +24,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
@@ -48,6 +51,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +78,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.ytmusic.rust.data.ReleaseNoteBlock
 import com.ytmusic.rust.data.VisualStyle
+import com.ytmusic.rust.playback.TrackDownloadManager
 import com.ytmusic.rust.ui.theme.LocalCoverPalette
 import com.ytmusic.rust.ui.theme.LocalPlayerSettings
 import com.ytmusic.rust.ui.theme.YtBlack
@@ -85,6 +90,8 @@ import com.ytmusic.rust.ui.theme.YtTextPrimary
 import com.ytmusic.rust.ui.theme.YtTextSecondary
 import uniffi.ytmusic_core.ArtistRef
 import uniffi.ytmusic_core.BrowseCard
+import uniffi.ytmusic_core.DownloadOrigin
+import uniffi.ytmusic_core.DownloadStatus
 import uniffi.ytmusic_core.ItemKind
 import uniffi.ytmusic_core.LocalPlaylist
 import uniffi.ytmusic_core.Track
@@ -163,13 +170,21 @@ fun TrackRow(
     onAddToQueue: (() -> Unit)? = null,
     onToggleLike: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
+    onDownload: (() -> Unit)? = null,
+    onRemoveDownload: (() -> Unit)? = null,
     onOpenArtist: ((String) -> Unit)? = null,
     onOpenAlbum: ((String) -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
     indexNumber: Int? = null,
-    isPlaying: Boolean = false
+    isPlaying: Boolean = false,
+    originBadge: String? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val settings = LocalPlayerSettings.current
+    val downloadsMap by TrackDownloadManager.downloads.collectAsState()
+    val dlInfo = downloadsMap[track.videoId]
+    val activeProgressMap by TrackDownloadManager.activeProgress.collectAsState()
+    val dlProgress = activeProgressMap[track.videoId]
 
     Row(
         modifier = Modifier
@@ -238,13 +253,59 @@ fun TrackRow(
                     append(track.durationText)
                 }
             }
-            Text(
-                text = sub,
-                color = YtTextSecondary,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (dlInfo?.status == DownloadStatus.COMPLETED) {
+                    Icon(
+                        imageVector = Icons.Filled.DownloadDone,
+                        contentDescription = "Descargada",
+                        tint = if (dlInfo.origin == DownloadOrigin.MANUAL) Color(0xFF69F0AE) else YtTextSecondary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                } else if (dlInfo?.status == DownloadStatus.QUEUED || dlInfo?.status == DownloadStatus.DOWNLOADING) {
+                    CircularProgressIndicator(
+                        color = YtRed,
+                        strokeWidth = 1.6.dp,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+                Text(
+                    text = sub,
+                    color = YtTextSecondary,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (!originBadge.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (originBadge == "Propia") Color(0xFF69F0AE).copy(alpha = 0.16f)
+                                else Color.White.copy(alpha = 0.10f)
+                            )
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = originBadge,
+                            color = if (originBadge == "Propia") Color(0xFF69F0AE) else YtTextSecondary,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                } else if (dlProgress != null) {
+                    Text(
+                        text = "${(dlProgress * 100).toInt()}%",
+                        color = YtRed,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
 
         Box {
@@ -288,6 +349,40 @@ fun TrackRow(
                         leadingIcon = { Icon(Icons.Filled.PlaylistAdd, null, tint = YtTextPrimary) },
                         onClick = { menuExpanded = false; action() }
                     )
+                }
+                if (settings.downloadsEnabled) {
+                    if (dlInfo == null) {
+                        onDownload?.let { action ->
+                            DropdownMenuItem(
+                                text = { Text("Descargar", color = YtTextPrimary) },
+                                leadingIcon = { Icon(Icons.Filled.Download, null, tint = YtTextPrimary) },
+                                onClick = { menuExpanded = false; action() }
+                            )
+                        }
+                    } else if (dlInfo.origin == DownloadOrigin.AUTO) {
+                        onDownload?.let { action ->
+                            DropdownMenuItem(
+                                text = { Text("Guardar como descarga propia", color = Color(0xFF69F0AE)) },
+                                leadingIcon = { Icon(Icons.Filled.DownloadDone, null, tint = Color(0xFF69F0AE)) },
+                                onClick = { menuExpanded = false; action() }
+                            )
+                        }
+                        onRemoveDownload?.let { action ->
+                            DropdownMenuItem(
+                                text = { Text("Eliminar descarga", color = YtRed) },
+                                leadingIcon = { Icon(Icons.Filled.DeleteOutline, null, tint = YtRed) },
+                                onClick = { menuExpanded = false; action() }
+                            )
+                        }
+                    } else {
+                        onRemoveDownload?.let { action ->
+                            DropdownMenuItem(
+                                text = { Text("Eliminar descarga", color = YtRed) },
+                                leadingIcon = { Icon(Icons.Filled.DeleteOutline, null, tint = YtRed) },
+                                onClick = { menuExpanded = false; action() }
+                            )
+                        }
+                    }
                 }
                 val artistId = track.artists.firstOrNull()?.browseId
                 if (artistId != null && onOpenArtist != null) {
@@ -568,6 +663,8 @@ fun HorizontalFourRowShelf(
     onAddToQueue: (Track) -> Unit,
     onToggleLike: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    onDownload: ((Track) -> Unit)? = null,
+    onRemoveDownload: ((String) -> Unit)? = null,
     onOpenArtist: (String) -> Unit,
     onCardClick: (BrowseCard) -> Unit
 ) {
@@ -598,6 +695,8 @@ fun HorizontalFourRowShelf(
                             onAddToQueue = onAddToQueue,
                             onToggleLike = onToggleLike,
                             onAddToPlaylist = onAddToPlaylist,
+                            onDownload = onDownload,
+                            onRemoveDownload = onRemoveDownload,
                             onOpenArtist = onOpenArtist,
                             onCardClick = onCardClick
                         )
@@ -617,12 +716,17 @@ private fun CompactFourRowItem(
     onAddToQueue: (Track) -> Unit,
     onToggleLike: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    onDownload: ((Track) -> Unit)? = null,
+    onRemoveDownload: ((String) -> Unit)? = null,
     onOpenArtist: (String) -> Unit,
     onCardClick: (BrowseCard) -> Unit
 ) {
     val isArtist = card.kind == ItemKind.ARTIST
     val tr = remember(card) { card.toTrack() }
     var menuExpanded by remember { mutableStateOf(false) }
+    val settings = LocalPlayerSettings.current
+    val downloadsMap by TrackDownloadManager.downloads.collectAsState()
+    val dlInfo = tr?.let { downloadsMap[it.videoId] }
 
     Row(
         modifier = Modifier
@@ -730,6 +834,34 @@ private fun CompactFourRowItem(
                         leadingIcon = { Icon(Icons.Filled.PlaylistAdd, null, tint = YtTextPrimary) },
                         onClick = { menuExpanded = false; onAddToPlaylist(tr) }
                     )
+                    if (settings.downloadsEnabled) {
+                        if (dlInfo == null) {
+                            onDownload?.let { action ->
+                                DropdownMenuItem(
+                                    text = { Text("Descargar", color = YtTextPrimary) },
+                                    leadingIcon = { Icon(Icons.Filled.Download, null, tint = YtTextPrimary) },
+                                    onClick = { menuExpanded = false; action(tr) }
+                                )
+                            }
+                        } else {
+                            if (dlInfo.origin == DownloadOrigin.AUTO) {
+                                onDownload?.let { action ->
+                                    DropdownMenuItem(
+                                        text = { Text("Guardar como descarga propia", color = Color(0xFF69F0AE)) },
+                                        leadingIcon = { Icon(Icons.Filled.DownloadDone, null, tint = Color(0xFF69F0AE)) },
+                                        onClick = { menuExpanded = false; action(tr) }
+                                    )
+                                }
+                            }
+                            onRemoveDownload?.let { action ->
+                                DropdownMenuItem(
+                                    text = { Text("Eliminar descarga", color = YtRed) },
+                                    leadingIcon = { Icon(Icons.Filled.DeleteOutline, null, tint = YtRed) },
+                                    onClick = { menuExpanded = false; action(tr.videoId) }
+                                )
+                            }
+                        }
+                    }
                     val artId = tr.artists.firstOrNull()?.browseId
                     if (!artId.isNullOrBlank()) {
                         DropdownMenuItem(

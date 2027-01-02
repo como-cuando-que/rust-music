@@ -22,17 +22,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,11 +56,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ytmusic.rust.data.VisualStyle
+import com.ytmusic.rust.playback.TrackDownloadManager
 import com.ytmusic.rust.ui.components.AdaptiveActionButton
 import com.ytmusic.rust.ui.components.CarouselCardItem
 import com.ytmusic.rust.ui.components.CenteredLoading
 import com.ytmusic.rust.ui.components.ErrorStateBox
 import com.ytmusic.rust.ui.components.TrackRow
+import com.ytmusic.rust.ui.components.adaptiveDialogContainerColor
+import com.ytmusic.rust.ui.components.adaptiveDialogShape
 import com.ytmusic.rust.ui.components.toTrack
 import com.ytmusic.rust.ui.theme.LocalCoverPalette
 import com.ytmusic.rust.ui.theme.LocalPlayerSettings
@@ -67,8 +75,10 @@ import com.ytmusic.rust.ui.theme.YtTextSecondary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import uniffi.ytmusic_core.AlbumDetail
 import uniffi.ytmusic_core.ArtistDetail
+import uniffi.ytmusic_core.DownloadOrigin
 import uniffi.ytmusic_core.ItemKind
 import uniffi.ytmusic_core.PlaylistDetail
 import uniffi.ytmusic_core.Track
@@ -85,9 +95,13 @@ fun AlbumDetailScreen(
     onAddToQueue: (Track) -> Unit,
     onToggleLike: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    onDownloadTrack: (Track) -> Unit = {},
+    onDownloadTracks: (List<Track>) -> Unit = {},
+    onRemoveDownload: (String) -> Unit = {},
     onOpenArtist: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val settings = LocalPlayerSettings.current
     var album by remember { mutableStateOf<AlbumDetail?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -128,7 +142,10 @@ fun AlbumDetailScreen(
                             circular = false,
                             onSubtitleClick = a.artistBrowseId?.let { id -> { onOpenArtist(id) } },
                             onPlayAll = { if (a.tracks.isNotEmpty()) onPlayTracks(a.tracks, 0, false) },
-                            onShuffleAll = { if (a.tracks.isNotEmpty()) onPlayTracks(a.tracks, 0, true) }
+                            onShuffleAll = { if (a.tracks.isNotEmpty()) onPlayTracks(a.tracks, 0, true) },
+                            onDownloadAll = if (settings.downloadsEnabled && a.tracks.isNotEmpty()) {
+                                { onDownloadTracks(a.tracks) }
+                            } else null
                         )
                     }
                     itemsIndexed(a.tracks) { idx, track ->
@@ -141,6 +158,8 @@ fun AlbumDetailScreen(
                             onAddToQueue = { onAddToQueue(track) },
                             onToggleLike = { onToggleLike(track) },
                             onAddToPlaylist = { onAddToPlaylist(track) },
+                            onDownload = { onDownloadTrack(track) },
+                            onRemoveDownload = { onRemoveDownload(track.videoId) },
                             onOpenArtist = onOpenArtist
                         )
                     }
@@ -162,6 +181,8 @@ fun ArtistDetailScreen(
     onAddToQueue: (Track) -> Unit,
     onToggleLike: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    onDownloadTrack: (Track) -> Unit = {},
+    onRemoveDownload: (String) -> Unit = {},
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenPlaylist: (String) -> Unit
@@ -222,6 +243,8 @@ fun ArtistDetailScreen(
                                 onAddToQueue = { onAddToQueue(track) },
                                 onToggleLike = { onToggleLike(track) },
                                 onAddToPlaylist = { onAddToPlaylist(track) },
+                                onDownload = { onDownloadTrack(track) },
+                                onRemoveDownload = { onRemoveDownload(track.videoId) },
                                 onOpenAlbum = onOpenAlbum
                             )
                         }
@@ -273,22 +296,40 @@ fun PlaylistDetailScreen(
     onAddToQueue: (Track) -> Unit,
     onToggleLike: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
-    onOpenArtist: (String) -> Unit
+    onDownloadTrack: (Track) -> Unit = {},
+    onDownloadTracks: (List<Track>) -> Unit = {},
+    onRemoveDownload: (String) -> Unit = {},
+    onOpenArtist: (String) -> Unit,
+    onToast: (String) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
+    val settings = LocalPlayerSettings.current
     var playlist by remember { mutableStateOf<PlaylistDetail?>(null) }
+    var isDownloadsPlaylist by remember { mutableStateOf(false) }
+    var showRegenDialog by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    val downloadsMap by TrackDownloadManager.downloads.collectAsState()
+    val dlStats by TrackDownloadManager.stats.collectAsState()
+    val dlSyncMsg by TrackDownloadManager.autoSyncMessage.collectAsState()
+    val downloadsVersion by TrackDownloadManager.downloadsVersion.collectAsState()
 
     fun load() {
         scope.launch {
-            isLoading = true
+            isLoading = playlist == null
             errorMsg = null
             val res = withContext(Dispatchers.IO) {
                 runCatching {
                     when {
-                        localPlaylistId != null -> engine.getLocalPlaylist(localPlaylistId)
-                        browseId != null -> engine.getPlaylist(browseId)
+                        localPlaylistId != null -> {
+                            val dlId = runCatching { engine.getDownloadsPlaylistId() }.getOrNull()
+                            isDownloadsPlaylist = dlId != null && dlId == localPlaylistId
+                            engine.getLocalPlaylist(localPlaylistId)
+                        }
+                        browseId != null -> {
+                            isDownloadsPlaylist = false
+                            engine.getPlaylist(browseId)
+                        }
                         else -> throw IllegalArgumentException("Missing playlist id")
                     }
                 }
@@ -299,6 +340,11 @@ fun PlaylistDetailScreen(
     }
 
     LaunchedEffect(browseId, localPlaylistId) { load() }
+    LaunchedEffect(downloadsVersion) {
+        if (isDownloadsPlaylist && downloadsVersion > 0L) {
+            load()
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(YtBlack)) {
         IconButton(onClick = onBack, modifier = Modifier.padding(4.dp)) {
@@ -311,26 +357,50 @@ fun PlaylistDetailScreen(
                 val p = playlist!!
                 LazyColumn(contentPadding = PaddingValues(bottom = 160.dp)) {
                     item {
+                        val sizeMb = String.format(Locale.US, "%.1f", dlStats.totalSizeBytes / (1024f * 1024f))
+                        val headerSub = if (isDownloadsPlaylist) {
+                            dlSyncMsg ?: "${p.tracks.size} canciones (${dlStats.autoCount} auto · ${dlStats.manualCount} propias) • $sizeMb MB"
+                        } else {
+                            p.subtitle.ifBlank { p.author.orEmpty() }
+                        }
                         DetailHeader(
                             title = p.title,
-                            subtitle = p.subtitle.ifBlank { p.author.orEmpty() },
+                            subtitle = headerSub,
                             thumbnailUrl = p.thumbnailUrl,
                             circular = false,
                             onPlayAll = { if (p.tracks.isNotEmpty()) onPlayTracks(p.tracks, 0, false) },
-                            onShuffleAll = { if (p.tracks.isNotEmpty()) onPlayTracks(p.tracks, 0, true) }
+                            onShuffleAll = { if (p.tracks.isNotEmpty()) onPlayTracks(p.tracks, 0, true) },
+                            onDownloadAll = if (!isDownloadsPlaylist && settings.downloadsEnabled && p.tracks.isNotEmpty()) {
+                                { onDownloadTracks(p.tracks) }
+                            } else null,
+                            onRegenerate = if (isDownloadsPlaylist) {
+                                { showRegenDialog = true }
+                            } else null
                         )
                     }
                     itemsIndexed(p.tracks) { idx, track ->
+                        val dlItem = if (isDownloadsPlaylist) downloadsMap[track.videoId] else null
+                        val originBadge = if (isDownloadsPlaylist && dlItem != null) {
+                            if (dlItem.origin == DownloadOrigin.MANUAL) "Propia" else "Auto"
+                        } else null
                         TrackRow(
                             track = track,
                             isPlaying = track.videoId == currentVideoId,
+                            originBadge = originBadge,
                             onClick = { onPlayTracks(p.tracks, idx, false) },
                             onPlayNext = { onPlayNext(track) },
                             onAddToQueue = { onAddToQueue(track) },
                             onToggleLike = { onToggleLike(track) },
                             onAddToPlaylist = if (!p.isLocal) ({ onAddToPlaylist(track) }) else null,
+                            onDownload = { onDownloadTrack(track) },
+                            onRemoveDownload = { onRemoveDownload(track.videoId) },
                             onOpenArtist = onOpenArtist,
                             onRemove = when {
+                                isDownloadsPlaylist -> {
+                                    {
+                                        onRemoveDownload(track.videoId)
+                                    }
+                                }
                                 p.isLocal && localPlaylistId != null -> {
                                     {
                                         scope.launch {
@@ -364,6 +434,57 @@ fun PlaylistDetailScreen(
             }
         }
     }
+
+    if (showRegenDialog) {
+        AlertDialog(
+            onDismissRequest = { showRegenDialog = false },
+            shape = adaptiveDialogShape(),
+            containerColor = adaptiveDialogContainerColor(),
+            title = { Text("Renovar lista de descargas", color = YtTextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Elige si quieres conservar tus descargas propias (${dlStats.manualCount}) o borrar toda la lista para generar una nueva.",
+                        color = YtTextSecondary,
+                        fontSize = 13.5.sp
+                    )
+                    Button(
+                        onClick = {
+                            showRegenDialog = false
+                            scope.launch {
+                                val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = false)
+                                onToast("Lista renovada ($removed auto eliminadas; propias intactas)")
+                                load()
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00BFA5)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Conservar mis descargas propias", color = Color(0xFF091210), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showRegenDialog = false
+                            scope.launch {
+                                val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = true)
+                                onToast("Toda la lista borrada ($removed canciones)")
+                                load()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Borrar todo (incluyendo propias)", color = YtRed, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showRegenDialog = false }) {
+                    Text("Cancelar", color = YtTextSecondary)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -374,7 +495,9 @@ private fun DetailHeader(
     circular: Boolean,
     onSubtitleClick: (() -> Unit)? = null,
     onPlayAll: () -> Unit,
-    onShuffleAll: () -> Unit
+    onShuffleAll: () -> Unit,
+    onDownloadAll: (() -> Unit)? = null,
+    onRegenerate: (() -> Unit)? = null
 ) {
     val settings = LocalPlayerSettings.current
     val coverPalette = LocalCoverPalette.current
@@ -460,6 +583,30 @@ private fun DetailHeader(
                 primary = false,
                 onClick = onShuffleAll
             )
+        }
+        if (onDownloadAll != null || onRegenerate != null) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                onDownloadAll?.let { action ->
+                    AdaptiveActionButton(
+                        text = "Descargar todo",
+                        icon = Icons.Filled.Download,
+                        primary = false,
+                        onClick = action
+                    )
+                }
+                onRegenerate?.let { action ->
+                    AdaptiveActionButton(
+                        text = "Renovar lista",
+                        icon = Icons.Filled.Refresh,
+                        primary = false,
+                        onClick = action
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
     }

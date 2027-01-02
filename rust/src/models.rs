@@ -197,6 +197,40 @@ pub struct LyricsProviderCandidate {
     pub result: Option<LyricsResult>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum DownloadOrigin {
+    Manual,
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum DownloadStatus {
+    Queued,
+    Downloading,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct DownloadedTrack {
+    pub track: Track,
+    pub origin: DownloadOrigin,
+    pub status: DownloadStatus,
+    pub file_path: Option<String>,
+    pub cover_path: Option<String>,
+    pub mime_type: Option<String>,
+    pub bitrate: u64,
+    pub file_size_bytes: u64,
+    pub downloaded_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AnimatedArtwork {
+    pub square_video_url: Option<String>,
+    pub tall_video_url: Option<String>,
+    pub preview_url: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct LocalPlaylist {
     pub id: i64,
@@ -204,6 +238,7 @@ pub struct LocalPlaylist {
     pub track_count: u32,
     pub cover_url: Option<String>,
     pub created_at: i64,
+    pub is_downloads_playlist: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]

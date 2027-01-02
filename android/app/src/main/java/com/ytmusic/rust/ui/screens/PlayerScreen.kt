@@ -67,6 +67,8 @@ import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Info
@@ -164,6 +166,8 @@ import com.ytmusic.rust.data.PlayerSettings
 import com.ytmusic.rust.data.QueueSwipeAction
 import com.ytmusic.rust.data.VisualStyle
 import com.ytmusic.rust.playback.PlaybackUiState
+import com.ytmusic.rust.playback.TrackDownloadManager
+import com.ytmusic.rust.ui.components.AnimatedAlbumCoverLayer
 import com.ytmusic.rust.ui.components.AppleFullBleedCover
 import com.ytmusic.rust.ui.components.BlurredAlbumBackdrop
 import com.ytmusic.rust.ui.components.CenteredLoading
@@ -191,6 +195,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.ytmusic_core.AnimatedArtwork
+import uniffi.ytmusic_core.DownloadOrigin
+import uniffi.ytmusic_core.DownloadStatus
+import uniffi.ytmusic_core.DownloadedTrack
 import uniffi.ytmusic_core.LyricLine
 import uniffi.ytmusic_core.LyricsProviderCandidate
 import uniffi.ytmusic_core.LyricsResult
@@ -642,6 +650,8 @@ fun FullPlayerScreen(
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    onDownloadTrack: (Track) -> Unit = {},
+    onRemoveDownload: (String) -> Unit = {},
     onSkipToQueueIndex: (Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
@@ -654,6 +664,34 @@ fun FullPlayerScreen(
     val track = state.currentTrack ?: return
     val context = LocalContext.current
     val playerHazeState = remember { HazeState() }
+    val downloadsMap by TrackDownloadManager.downloads.collectAsState()
+    val currentDownload = downloadsMap[track.videoId]
+
+    var animatedArtwork by remember(track.videoId) { mutableStateOf<AnimatedArtwork?>(null) }
+    LaunchedEffect(
+        track.videoId,
+        track.title,
+        track.artistDisplay,
+        track.albumTitle,
+        settings.animatedCoversEnabled,
+        settings.animatedCoversWifiOnly
+    ) {
+        val allowNetwork = settings.animatedCoversEnabled &&
+            (!settings.animatedCoversWifiOnly || TrackDownloadManager.isWifiConnected(context))
+        if (!allowNetwork) {
+            animatedArtwork = null
+            return@LaunchedEffect
+        }
+        val reqVideoId = track.videoId
+        val fetched = withContext(Dispatchers.IO) {
+            runCatching {
+                engine.getAnimatedArtwork(track.title, track.artistDisplay, track.albumTitle)
+            }.getOrNull()
+        }
+        if (reqVideoId == track.videoId) {
+            animatedArtwork = fetched
+        }
+    }
 
     var showQueueSheet by remember { mutableStateOf(false) }
     var showLyricsSheet by remember { mutableStateOf(false) }
@@ -985,12 +1023,26 @@ fun FullPlayerScreen(
                             )
                         }
                 ) { (_, artUrl) ->
-                    AppleFullBleedCover(
-                        artworkUrl = artUrl,
-                        backdropBlurPercent = settings.backdropBlurPercent,
-                        heroHeight = heroHeight,
-                        coverFadeIntensity = settings.coverFadeIntensity
-                    )
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        AppleFullBleedCover(
+                            artworkUrl = artUrl,
+                            backdropBlurPercent = settings.backdropBlurPercent,
+                            heroHeight = heroHeight,
+                            coverFadeIntensity = settings.coverFadeIntensity
+                        )
+                        val appleMotionUrl = animatedArtwork?.tallVideoUrl ?: animatedArtwork?.squareVideoUrl
+                        if (settings.animatedCoversEnabled && !appleMotionUrl.isNullOrBlank()) {
+                            AnimatedAlbumCoverLayer(
+                                hlsUrl = appleMotionUrl,
+                                isActive = state.isPlaying && !showLyricsSheet && !showQueueSheet,
+                                fadeBottomAppleStyle = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(heroHeight)
+                                    .align(Alignment.TopCenter)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1135,6 +1187,48 @@ fun FullPlayerScreen(
                                     onAddToPlaylist(track)
                                 }
                             )
+                            if (settings.downloadsEnabled) {
+                                when {
+                                    currentDownload == null -> {
+                                        DropdownMenuItem(
+                                            text = { Text("Descargar", color = Color.White) },
+                                            leadingIcon = { Icon(Icons.Filled.Download, null, tint = Color.White) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                onDownloadTrack(track)
+                                            }
+                                        )
+                                    }
+                                    currentDownload.origin == DownloadOrigin.AUTO -> {
+                                        DropdownMenuItem(
+                                            text = { Text("Guardar como descarga propia", color = Color(0xFF69F0AE)) },
+                                            leadingIcon = { Icon(Icons.Filled.DownloadDone, null, tint = Color(0xFF69F0AE)) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                onDownloadTrack(track)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Eliminar descarga", color = Color(0xFFFF8A80)) },
+                                            leadingIcon = { Icon(Icons.Filled.Delete, null, tint = Color(0xFFFF8A80)) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                onRemoveDownload(track.videoId)
+                                            }
+                                        )
+                                    }
+                                    else -> {
+                                        DropdownMenuItem(
+                                            text = { Text("Eliminar descarga", color = Color(0xFFFF8A80)) },
+                                            leadingIcon = { Icon(Icons.Filled.Delete, null, tint = Color(0xFFFF8A80)) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                onRemoveDownload(track.videoId)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                             val curAlbumId = track.albumBrowseId
                             if (!curAlbumId.isNullOrBlank()) {
                                 DropdownMenuItem(
@@ -1658,16 +1752,27 @@ fun FullPlayerScreen(
                         label = "classicCoverSwitch",
                         modifier = Modifier.fillMaxSize()
                     ) { (_, artUrl) ->
-                        if (!artUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = artUrl,
-                                contentDescription = track.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Filled.MusicNote, null, tint = YtTextSecondary, modifier = Modifier.size(88.dp))
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            if (!artUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = artUrl,
+                                    contentDescription = track.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Filled.MusicNote, null, tint = YtTextSecondary, modifier = Modifier.size(88.dp))
+                                }
+                            }
+                            val squareMotionUrl = animatedArtwork?.squareVideoUrl ?: animatedArtwork?.tallVideoUrl
+                            if (settings.animatedCoversEnabled && !squareMotionUrl.isNullOrBlank()) {
+                                AnimatedAlbumCoverLayer(
+                                    hlsUrl = squareMotionUrl,
+                                    isActive = state.isPlaying && !showLyricsSheet && !showQueueSheet,
+                                    fadeBottomAppleStyle = false,
+                                    modifier = Modifier.fillMaxSize()
+                                )
                             }
                         }
                     }
@@ -1763,6 +1868,43 @@ fun FullPlayerScreen(
                             )
                         }
                         Spacer(Modifier.width(8.dp))
+                        if (settings.downloadsEnabled) {
+                            val isDownloaded = currentDownload?.status == DownloadStatus.COMPLETED
+                            val isActiveDl = currentDownload?.status == DownloadStatus.QUEUED ||
+                                currentDownload?.status == DownloadStatus.DOWNLOADING
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .liquidGlass(
+                                        enabled = glass,
+                                        shape = CircleShape,
+                                        hazeState = null,
+                                        transparency = transparency,
+                                        elevated = true,
+                                        fallbackColor = Color.Transparent
+                                    )
+                                    .clickable {
+                                        if (currentDownload == null || currentDownload.origin == DownloadOrigin.AUTO) {
+                                            onDownloadTrack(track)
+                                        } else {
+                                            onRemoveDownload(track.videoId)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isActiveDl) {
+                                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                } else {
+                                    Icon(
+                                        imageVector = if (isDownloaded) Icons.Filled.DownloadDone else Icons.Filled.Download,
+                                        contentDescription = if (isDownloaded) "Descargada" else "Descargar",
+                                        tint = if (isDownloaded) Color(0xFF69F0AE) else Color.White,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                        }
                         Box(
                             modifier = Modifier
                                 .size(38.dp)

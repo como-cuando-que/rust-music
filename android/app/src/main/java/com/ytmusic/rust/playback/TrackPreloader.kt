@@ -37,7 +37,8 @@ object TrackPreloader {
         engine: YtMusicEngine,
         tracks: List<Track>,
         currentIndex: Int,
-        repeatMode: RepeatMode
+        repeatMode: RepeatMode,
+        shuffleEnabled: Boolean = false
     ) {
         cancel()
         if (tracks.isEmpty() || currentIndex !in tracks.indices) return
@@ -83,9 +84,9 @@ object TrackPreloader {
             }
         }
 
-        // 2. Background audio preload (1..5 upcoming tracks, 1 MB each)
+        // 2. Background audio preload (skip linear preload while shuffle order is active)
         val preloadCount = AppSettingsStore.current.preloadCount.coerceIn(0, 5)
-        if (preloadCount == 0) return
+        if (preloadCount == 0 || shuffleEnabled) return
 
         val nextCandidates = mutableListOf<Track>()
         for (offset in 1..preloadCount) {
@@ -97,7 +98,10 @@ object TrackPreloader {
             }
             if (resolvedIdx in tracks.indices) {
                 val cand = tracks[resolvedIdx]
-                if (cand.videoId != currentId && nextCandidates.none { it.videoId == cand.videoId }) {
+                if (cand.videoId != currentId &&
+                    !TrackDownloadManager.isDownloaded(cand.videoId) &&
+                    nextCandidates.none { it.videoId == cand.videoId }
+                ) {
                     nextCandidates.add(cand)
                 }
             }

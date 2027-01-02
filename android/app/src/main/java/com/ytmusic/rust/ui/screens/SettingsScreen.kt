@@ -73,7 +73,9 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -95,6 +97,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -120,7 +123,9 @@ import com.ytmusic.rust.data.AppAccentColor
 import com.ytmusic.rust.data.AppBackgroundTheme
 import com.ytmusic.rust.data.AppScreenCache
 import com.ytmusic.rust.data.AppSettingsStore
+import com.ytmusic.rust.data.AUTO_DOWNLOAD_PRESET_LIMITS
 import com.ytmusic.rust.data.AppUpdater
+import com.ytmusic.rust.data.AutoDownloadRegenerateInterval
 import com.ytmusic.rust.data.CACHE_SIZE_OPTIONS_MB
 import com.ytmusic.rust.data.CoverStyle
 import com.ytmusic.rust.data.HomeShelfStyle
@@ -134,10 +139,13 @@ import com.ytmusic.rust.data.UpdateCheckResult
 import com.ytmusic.rust.data.VisualStyle
 import com.ytmusic.rust.data.formatCacheSizeMb
 import com.ytmusic.rust.playback.AudioCacheManager
+import com.ytmusic.rust.playback.TrackDownloadManager
 import com.ytmusic.rust.ui.components.BlurredAlbumBackdrop
 import com.ytmusic.rust.ui.components.FormattedReleaseNotes
 import com.ytmusic.rust.ui.components.LiquidGlassSlider
+import com.ytmusic.rust.ui.components.adaptiveDialogContainerColor
 import com.ytmusic.rust.ui.components.adaptiveDialogModifier
+import com.ytmusic.rust.ui.components.adaptiveDialogShape
 import com.ytmusic.rust.ui.components.adaptiveMenuContainerColor
 import com.ytmusic.rust.ui.components.adaptiveMenuShape
 import com.ytmusic.rust.ui.components.liquidGlass
@@ -190,6 +198,12 @@ fun SettingsScreen(
     var loadingVersionChangelog by remember { mutableStateOf(false) }
     var versionChangelogBlocks by remember { mutableStateOf<List<ReleaseNoteBlock>>(emptyList()) }
     var versionChangelogIsRemote by remember { mutableStateOf(true) }
+    var showCustomLimitDialog by remember { mutableStateOf(false) }
+    var customLimitInput by remember { mutableStateOf(settings.autoDownloadLimit.coerceAtLeast(50).toString()) }
+    var showRegenDialog by remember { mutableStateOf(false) }
+    val dlStats by TrackDownloadManager.stats.collectAsState()
+    val dlSyncMsg by TrackDownloadManager.autoSyncMessage.collectAsState()
+    val isRegenerating by TrackDownloadManager.isRegenerating.collectAsState()
 
     fun openExternalUrl(url: String) {
         runCatching {
@@ -331,6 +345,18 @@ fun SettingsScreen(
                         onClick = { selectCategory("playback") }
                     )
                 }
+                item(key = "grp_downloads", contentType = "group_hdr") {
+                    val dlSizeMb = String.format(Locale.US, "%.1f", dlStats.totalSizeBytes / (1024f * 1024f))
+                    SettingsGroupCard(
+                        icon = Icons.Filled.Download,
+                        iconBg = Color(0xFF00C853),
+                        title = "Descargas y sin conexión",
+                        summary = "Manual ${if (settings.downloadsEnabled) "activa" else "no"} • Auto ${if (settings.autoDownloadEnabled) "${settings.autoDownloadLimit}" else "off"} • $dlSizeMb MB",
+                        glass = glass,
+                        settings = settings,
+                        onClick = { selectCategory("downloads") }
+                    )
+                }
                 item(key = "grp_account", contentType = "group_hdr") {
                     SettingsGroupCard(
                         icon = Icons.Filled.Person,
@@ -360,6 +386,7 @@ fun SettingsScreen(
                 "interface" -> Triple("Interfaz y navegación", Icons.Filled.Tune, Color(0xFF0091EA))
                 "lyrics" -> Triple("Letras y fuentes", Icons.Filled.Lyrics, Color(0xFFE91E63))
                 "playback" -> Triple("Reproducción y cola", Icons.AutoMirrored.Filled.QueueMusic, Color(0xFFFF6D00))
+                "downloads" -> Triple("Descargas y sin conexión", Icons.Filled.Download, Color(0xFF00C853))
                 "about" -> Triple("Acerca de", Icons.Filled.Info, Color(0xFF448AFF))
                 else -> Triple("Cuenta y datos", Icons.Filled.Person, Color(0xFF00BFA5))
             }
@@ -768,6 +795,21 @@ fun SettingsScreen(
                         defaultValue = 0.30f,
                         onReset = { AppSettingsStore.update { s -> s.copy(coverFadeIntensity = 0.30f) } },
                         onValueChange = { AppSettingsStore.update { s -> s.copy(coverFadeIntensity = it) } }
+                    )
+                }
+                HorizontalDivider(color = YtDivider)
+                ToggleRow(
+                    title = "Carátulas animadas",
+                    subtitle = "Reproduce portadas en movimiento (Apple Music HLS) en silencio mientras ves el reproductor",
+                    checked = settings.animatedCoversEnabled,
+                    onCheckedChange = { AppSettingsStore.update { s -> s.copy(animatedCoversEnabled = it) } }
+                )
+                if (settings.animatedCoversEnabled) {
+                    ToggleRow(
+                        title = "Carátulas animadas solo con Wi-Fi",
+                        subtitle = "Ahorra datos móviles mostrando la portada estática fuera de Wi-Fi",
+                        checked = settings.animatedCoversWifiOnly,
+                        onCheckedChange = { AppSettingsStore.update { s -> s.copy(animatedCoversWifiOnly = it) } }
                     )
                 }
             }
@@ -1460,6 +1502,198 @@ fun SettingsScreen(
         }
         } // end playback group
 
+        if (cat == "downloads") {
+            item(key = "dl_manual_card", contentType = "card_toggles") {
+                val sizeMb = String.format(Locale.US, "%.1f", dlStats.totalSizeBytes / (1024f * 1024f))
+                Column(modifier = cardMod, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ToggleRow(
+                        title = "Habilitar descargas de música",
+                        subtitle = "Muestra la opción de descargar canciones, álbumes y playlists (no descarga nada automáticamente)",
+                        checked = settings.downloadsEnabled,
+                        onCheckedChange = { AppSettingsStore.update { s -> s.copy(downloadsEnabled = it) } }
+                    )
+                    HorizontalDivider(color = YtDivider)
+                    ToggleRow(
+                        title = "Descargar solo con Wi-Fi",
+                        subtitle = "Evita usar datos móviles para descargas manuales y automáticas",
+                        checked = settings.downloadWifiOnly,
+                        onCheckedChange = {
+                            AppSettingsStore.update { s -> s.copy(downloadWifiOnly = it) }
+                            if (!it && settings.autoDownloadEnabled) {
+                                TrackDownloadManager.syncAutoDownloadsIfNeeded()
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = YtDivider)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "Almacenamiento offline (fuera de caché LRU)",
+                            color = YtTextPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            "${dlStats.completedCount}/${dlStats.totalCount} completadas • ${dlStats.autoCount} auto · ${dlStats.manualCount} propias • $sizeMb MB",
+                            color = YtTextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+
+            item(key = "dl_auto_card", contentType = "card_chips") {
+                Column(modifier = cardMod, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ToggleRow(
+                        title = "Descarga automática en playlist local",
+                        subtitle = "Crea una playlist local exclusiva «Descargas» (no se sube a tu cuenta de Google). Cualquier descarga manual nueva se suma a esa misma lista.",
+                        checked = settings.autoDownloadEnabled,
+                        onCheckedChange = { enabled ->
+                            AppSettingsStore.update { s -> s.copy(autoDownloadEnabled = enabled) }
+                            if (enabled) {
+                                TrackDownloadManager.syncAutoDownloadsIfNeeded()
+                                onToast("Playlist local automática activada (${settings.autoDownloadLimit} canciones)")
+                            }
+                        }
+                    )
+                    if (!dlSyncMsg.isNullOrBlank()) {
+                        Text(
+                            text = dlSyncMsg!!,
+                            color = Color(0xFF69F0AE),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    HorizontalDivider(color = YtDivider)
+                    Text(
+                        "Cantidad de canciones de la playlist (mínimo 50)",
+                        color = YtTextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        "Si ya descargaste canciones manuales y amplías el límite, solo se descargarán las restantes para completar la meta. Actual: ${settings.autoDownloadLimit}",
+                        color = YtTextSecondary,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        AUTO_DOWNLOAD_PRESET_LIMITS.forEach { limitVal ->
+                            FilterChip(
+                                selected = settings.autoDownloadLimit == limitVal,
+                                onClick = {
+                                    AppSettingsStore.update { s -> s.copy(autoDownloadLimit = limitVal) }
+                                    if (settings.autoDownloadEnabled) {
+                                        TrackDownloadManager.syncAutoDownloadsIfNeeded()
+                                    }
+                                    onToast("Límite actualizado a $limitVal canciones")
+                                },
+                                shape = chipShape,
+                                label = { Text("$limitVal", fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = YtRed,
+                                    selectedLabelColor = chipSelectedLabel
+                                )
+                            )
+                        }
+                        val isCustom = settings.autoDownloadLimit !in AUTO_DOWNLOAD_PRESET_LIMITS
+                        FilterChip(
+                            selected = isCustom,
+                            onClick = {
+                                customLimitInput = settings.autoDownloadLimit.coerceAtLeast(50).toString()
+                                showCustomLimitDialog = true
+                            },
+                            shape = chipShape,
+                            label = {
+                                Text(
+                                    if (isCustom) "${settings.autoDownloadLimit} (pers.)" else "Otro (≥50)",
+                                    fontSize = 12.sp
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = YtRed,
+                                selectedLabelColor = chipSelectedLabel
+                            )
+                        )
+                    }
+                }
+            }
+
+            item(key = "dl_regen_card", contentType = "card_chips") {
+                Column(modifier = cardMod, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Renovación automática de la lista",
+                        color = YtTextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "Borra periódicamente la playlist automática para generar una lista fresca con canciones nuevas.",
+                        color = YtTextSecondary,
+                        fontSize = 11.5.sp
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        AutoDownloadRegenerateInterval.entries.forEach { interval ->
+                            FilterChip(
+                                selected = settings.autoDownloadRegenerateInterval == interval,
+                                onClick = {
+                                    AppSettingsStore.update { s ->
+                                        s.copy(
+                                            autoDownloadRegenerateInterval = interval,
+                                            lastAutoDownloadRegenMs = if (s.lastAutoDownloadRegenMs == 0L) {
+                                                System.currentTimeMillis()
+                                            } else {
+                                                s.lastAutoDownloadRegenMs
+                                            }
+                                        )
+                                    }
+                                },
+                                shape = chipShape,
+                                label = { Text(interval.label, fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = YtRed,
+                                    selectedLabelColor = chipSelectedLabel
+                                )
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = YtDivider)
+                    ToggleRow(
+                        title = "Conservar mis descargas propias al renovar",
+                        subtitle = "Si se desactiva, la renovación automática también borrará tus descargas manuales",
+                        checked = settings.autoDownloadRegenKeepManual,
+                        onCheckedChange = { AppSettingsStore.update { s -> s.copy(autoDownloadRegenKeepManual = it) } }
+                    )
+                    Button(
+                        enabled = !isRegenerating,
+                        onClick = { showRegenDialog = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853)),
+                        shape = if (isMatYou) CircleShape else RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isRegenerating) {
+                            CircularProgressIndicator(
+                                color = Color(0xFF07150C),
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Renovando lista…", color = Color(0xFF07150C), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        } else {
+                            Icon(Icons.Filled.DeleteOutline, null, tint = Color(0xFF07150C), modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Borrar y generar lista nueva ahora", color = Color(0xFF07150C), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        } // end downloads group
+
         if (cat == "account") {
         item(key = "account_card", contentType = "card_account") {
             Column(modifier = cardMod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1932,6 +2166,104 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showCustomLimitDialog) {
+        val parsedVal = customLimitInput.trim().toIntOrNull()
+        val isValid = parsedVal != null && parsedVal >= 50
+        AlertDialog(
+            onDismissRequest = { showCustomLimitDialog = false },
+            shape = adaptiveDialogShape(),
+            containerColor = adaptiveDialogContainerColor(),
+            title = { Text("Límite personalizado", color = YtTextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Introduce la cantidad de canciones para la playlist local automática (mínimo 50).",
+                        color = YtTextSecondary,
+                        fontSize = 13.sp
+                    )
+                    OutlinedTextField(
+                        value = customLimitInput,
+                        onValueChange = { next ->
+                            customLimitInput = next.filter { it.isDigit() }.take(4)
+                        },
+                        label = { Text("Cantidad (≥ 50)") },
+                        singleLine = true,
+                        isError = customLimitInput.isNotEmpty() && !isValid,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = isValid,
+                    onClick = {
+                        val safeLimit = (parsedVal ?: 50).coerceAtLeast(50)
+                        AppSettingsStore.update { s -> s.copy(autoDownloadLimit = safeLimit) }
+                        if (settings.autoDownloadEnabled) {
+                            TrackDownloadManager.syncAutoDownloadsIfNeeded()
+                        }
+                        showCustomLimitDialog = false
+                        onToast("Límite actualizado a $safeLimit canciones")
+                    }
+                ) { Text("Aplicar", color = YtRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomLimitDialog = false }) {
+                    Text("Cancelar", color = YtTextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showRegenDialog) {
+        AlertDialog(
+            onDismissRequest = { showRegenDialog = false },
+            shape = adaptiveDialogShape(),
+            containerColor = adaptiveDialogContainerColor(),
+            title = { Text("Borrar y generar lista nueva", color = YtTextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Actualmente tienes ${dlStats.autoCount} canciones automáticas y ${dlStats.manualCount} descargas propias. ¿Quieres conservar tus descargas propias?",
+                        color = YtTextSecondary,
+                        fontSize = 13.5.sp
+                    )
+                    Button(
+                        onClick = {
+                            showRegenDialog = false
+                            scope.launch {
+                                val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = false)
+                                onToast("Renovada: $removed auto borradas (propias conservadas)")
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Sin afectar mis descargas propias", color = Color(0xFF07150C), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showRegenDialog = false
+                            scope.launch {
+                                val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = true)
+                                onToast("Lista borrada ($removed canciones) y generando nueva")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Borrar toda la lista (incluir propias)", color = YtRed, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showRegenDialog = false }) {
+                    Text("Cancelar", color = YtTextSecondary)
+                }
+            }
+        )
     }
 
     if (showVersionChangelog) {

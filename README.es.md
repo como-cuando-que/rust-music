@@ -59,8 +59,8 @@ Cambia al instante entre tres estilos desde **Ajustes → Personalización y apa
 - **Material You Expressive (inspirado en Android 17–18)** — Barra inferior y chips tipo píldora (`CircleShape`), mini-reproductor flotante, botón *Play/Pausa* con *shape morphing* elástico, *split-track sliders* y paleta dinámica extraída de la portada.
 - **Original** — Tema oscuro clásico con **7 colores de fondo** (*Negro AMOLED*, *Gris Carbón*, *Gris Pizarra*, *Azul Medianoche*, *Púrpura Nocturno*, *Verde Bosque*, *Borgoña Oscuro*) y **8 colores de acento**.
 
-### 🎧 Reproductor a pantalla completa y cola inteligente
-- **Portada completa estilo Apple Music** con **difuminado progresivo continuo hacia afuera** (sin comerse la imagen ni dejar línea divisoria), con **altura** y **extensión** ajustables.
+### 🎧 Reproductor a pantalla completa, carátulas animadas y cola inteligente
+- **Portada completa y carátulas animadas estilo Apple Music:** **difuminado progresivo continuo hacia afuera** (sin comerse la imagen ni dejar línea divisoria), con **altura** y **extensión** ajustables, más **portadas animadas HLS en silencio** (`1:1` cuadrada y `3:4` vertical) mediante `media3-exoplayer-hls` con opción *solo con Wi-Fi*.
 - **Controles por gestos:** desliza a los lados sobre la portada para cambiar de canción; desliza hacia abajo para minimizar y hacia arriba para abrir la cola.
 - **Gestión avanzada de cola:** reordenar arrastrando el asa (`≡`), acciones configurables al deslizar izquierda/derecha (*Quitar*, *Reproducir a continuación*, *Me gusta*), menú contextual y diálogo de detalles.
 - **Mini-reproductor persistente:** conserva la última canción, posición y cola al cerrar la app, con **1 a 3 botones personalizables**.
@@ -85,6 +85,12 @@ Cambia al instante entre tres estilos desde **Ajustes → Personalización y apa
 - Consulta **GitHub Releases** usando comparación **SemVer** (`v0.1.1 > v0.1.0`).
 - Frecuencia de comprobación automática configurable: **Diaria**, **Semanal**, **Mensual** o **Solo manual** (*Ajustes → Acerca de*).
 - Descarga el APK con barra de progreso, guía el permiso de *"Permitir desde esta fuente"* si hace falta y lanza el instalador encima de la versión actual (conservando tu sesión y ajustes).
+
+### 📥 Descargas sin conexión y playlist local inteligente
+- **Descargas manuales habilitadas por defecto** en canciones, álbumes y playlists, guardadas fuera de la caché LRU (`filesDir/downloads/`) para reproducción real sin internet con insignia `OFFLINE`.
+- **Descarga automática opcional** en una playlist **exclusiva y 100% local («Descargas»)** que nunca se sube a Google, con límite mínimo configurable desde **50 canciones hacia arriba** (`50`–`500` o personalizado `≥ 50`).
+- **Cupo inteligente:** toda descarga manual se suma automáticamente a esa lista (promoviendo pistas `AUTO` a `Propia`); al ampliar el límite solo se descargan las restantes para completar la meta (`max(0, límite - total)`).
+- **Regeneración flexible:** borra y genera una lista nueva bajo demanda o programada (*Nunca / Semanal / Cada 15 días / Mensual*), eligiendo si **conservar tus descargas propias** o **borrar toda la lista**.
 
 ---
 
@@ -142,8 +148,8 @@ flowchart LR
     Core --- Queue
 ```
 
-- **`rust/` (`ytmusic_core`)** — Cliente InnerTube, autenticación multi-esquema `SAPISIDHASH`, parsers JSON, resolución de streams (`IOS_PRODUCER` primario con fallbacks), motor concurrente de 9 fuentes de letras, cola thread-safe y SQLite local.
-- **`android/` (`com.rustmusic.app`)** — UI en Jetpack Compose optimizada para 120 Hz, componentes `LiquidGlass` y Material 3 Expressive, `MediaSessionService`, caché LRU y actualizador SemVer (`AppUpdater`).
+- **`rust/` (`ytmusic_core`)** — Cliente InnerTube, autenticación multi-esquema `SAPISIDHASH`, parsers JSON, resolución de streams (`IOS_PRODUCER` primario con fallbacks), resolvedor público de carátulas animadas HLS (Apple Music), motor concurrente de 9 fuentes de letras, cola thread-safe y SQLite local (incluyendo metadatos de descargas offline).
+- **`android/` (`com.rustmusic.app`)** — UI en Jetpack Compose optimizada para 120 Hz, componentes `LiquidGlass` y Material 3 Expressive, `MediaSessionService`, `TrackDownloadManager` + `OfflineAwareDataSource`, capa de carátula animada HLS (`TextureView`), caché LRU y actualizador SemVer (`AppUpdater`).
 - **`scripts/`** — Scripts PowerShell para compilar `libytmusic_core.so` (alineación de 16 KB) y regenerar bindings Kotlin de UniFFI.
 
 </details>

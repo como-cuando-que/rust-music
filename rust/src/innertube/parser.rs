@@ -233,7 +233,8 @@ fn parse_two_row_item(item: &Value) -> Option<BrowseCard> {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
         (kind, None, bid, pid)
-    } else if let Some(w) = watch_ep {
+    } else {
+        let w = watch_ep?;
         if is_non_music_subtitle(&subtitle) {
             return None;
         }
@@ -249,8 +250,6 @@ fn parse_two_row_item(item: &Value) -> Option<BrowseCard> {
             ItemKind::Song
         };
         (k, vid, None, pid)
-    } else {
-        return None;
     };
 
     let artist_browse_id = item
@@ -718,7 +717,8 @@ fn parse_music_card_shelf(card: &Value) -> Option<BrowseCard> {
             .unwrap_or("");
         let kind = page_type_to_kind(pt)?;
         (kind, None, bid, button_playlist_id)
-    } else if let Some(w) = watch_ep {
+    } else {
+        let w = watch_ep?;
         let vid = w.get("videoId").and_then(|v| v.as_str()).map(|s| s.to_string());
         let pid = w
             .get("playlistId")
@@ -740,8 +740,6 @@ fn parse_music_card_shelf(card: &Value) -> Option<BrowseCard> {
             ItemKind::Song
         };
         (kind, vid, None, pid)
-    } else {
-        return None;
     };
 
     let subtitle_runs = subtitle_val
@@ -1010,7 +1008,7 @@ pub fn rank_cards_for_query(cards: &mut [BrowseCard], query: &str) {
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    for (dst, (_, _, card)) in cards.iter_mut().zip(scored.into_iter()) {
+    for (dst, (_, _, card)) in cards.iter_mut().zip(scored) {
         *dst = card;
     }
 }

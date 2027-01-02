@@ -54,28 +54,26 @@ object AppUpdater {
     private var cachedTagBlocks: Pair<String, List<ReleaseNoteBlock>>? = null
 
     private const val LOCAL_CURRENT_NOTES_ES = """### Añadido
-- **Tarjeta destacada en Búsqueda:** nueva tarjeta `Resultado principal` adaptable al tema activo (*Original*, *Material You* o *Liquid Glass*) y botón **«Ver todo»** por categoría.
-- **Selector de proveedores de letras instantáneo y progresivo:** abre al instante y actualiza cada fuente de forma independiente apenas responde, con caché en memoria por canción.
+- **Descargas offline habilitadas por defecto:** descarga canciones individuales, álbumes y playlists completas en almacenamiento dedicado (`filesDir/downloads/`) fuera de la caché LRU, con reproducción directa sin internet e insignia `OFFLINE`.
+- **Playlist local exclusiva y descarga automática inteligente:** activa en *Ajustes → Descargas y sin conexión* la descarga automática con límite configurable desde **50 canciones hacia arriba** (`50`–`500` o valor personalizado `≥ 50`). Las descargas manuales se suman automáticamente a esa misma lista local (sin subirse a Google), ampliar el límite solo descarga las faltantes y puedes regenerarla *conservando o borrando tus propias descargas* (manual o programada).
+- **Carátulas animadas (Apple Music HLS):** resolución pública de streams `.m3u8` `1:1` y `3:4` con caché en SQLite y reproducción silenciosa en `TextureView` con fundido progresivo inferior, solo mientras el reproductor está abierto (con opción *solo Wi-Fi*).
 
 ### Cambiado
-- **Fluidez de letras a 60/120 Hz:** reloj de interpolación `withFrameNanos` sincronizado con el reproductor, barrido progresivo carácter por carácter con resplandor vocal en karaoke, escala GPU suave por línea y auto-scroll centrado que respeta el desplazamiento manual.
-- **Búsqueda y relevancia mejoradas:** consulta paralela `All + Songs` en *Todo*, ranking insensible a tildes que prioriza coincidencias oficiales y penaliza ruido (*karaoke*, *8D*, *sped up*), filtro de podcasts/perfiles y descarga paralela `.ttml` + `.lrc` en LRC.red.
-- **Carga instantánea de Biblioteca:** precarga de SQLite en `< 5 ms` + sincronización paralela de *Me gusta*, *Playlists* e *Historial* de Google al iniciar la app, con actualización optimista al marcar *Me gusta*.
+- **Motor Rust y caché:** runtime Tokio ampliado a 4 hilos, migración no destructiva en SQLite para conservar múltiples artistas y `is_explicit`, y `TrackPreloader` que omite descargas ya guardadas y precargas lineales durante *Shuffle*.
 
 ### Corregido
-- **Estabilidad de sugerencias al escribir:** altura fija en el buscador, transición limpia por *fade*, filas ancladas sin saltos verticales y resaltado del texto coincidente, además del parámetro corregido para el filtro *Playlists*."""
+- **Estabilidad de cola y sesiones:** corregido el desfase de índices entre Rust y ExoPlayer al añadir canciones duplicadas a la cola, persistido `savedStartOffset` en `PlaybackSessionStore` para colas > 80 pistas, añadida confirmación al borrar playlists locales y resueltas todas las advertencias de `cargo clippy`."""
 
     private const val LOCAL_CURRENT_NOTES_EN = """### Added
-- **Featured Top Result card in Search:** adaptive `Top Result` card (*Original*, *Material You*, or *Liquid Glass*) plus per-shelf **«Ver todo»** (*See all*) shortcuts.
-- **Instant progressive lyrics provider picker:** opens immediately with all sources listed and updates each provider row independently as it responds, backed by per-track in-memory probe caching.
+- **Offline music downloads enabled by default:** download single tracks, full albums, and playlists into dedicated storage (`filesDir/downloads/`) outside ExoPlayer's LRU cache, with instant zero-network local playback and `OFFLINE` quality badge.
+- **Exclusive local playlist & smart auto-download:** toggle auto-download in *Settings → Downloads & Offline* with a configurable minimum limit of **50 tracks and up** (`50`–`500` presets or custom `≥ 50`). Manual downloads automatically join that exclusive local playlist (never synced to Google), raising the limit downloads only the remaining deficit, and you can regenerate/wipe the list *preserving or wiping your manual downloads* (on demand or scheduled).
+- **Animated album covers (Apple Music HLS):** public `.m3u8` resolution (`1:1` square & `3:4` tall) cached in SQLite and rendered silently on a `TextureView` with Apple Music-style bottom gradient fade strictly while the player is open (with *Wi-Fi only* option).
 
 ### Changed
-- **60/120 Hz lyrics & syllable focus:** frame-rate interpolation (`withFrameNanos`) with instant seek detection, character-by-character smoothstep karaoke sweep with soft vocal glow, GPU line scaling without font-size layout jumps, and manual-scroll-aware centered auto-scrolling.
-- **Smarter search & relevance ranking:** parallel `All + Songs` query in *All*, accent-insensitive relevance scoring that prioritizes official studio tracks and penalizes noise (*karaoke*, *8D*, *sped up*), non-music podcast/profile filtering, and parallel `.ttml` + `.lrc` fetching on LRC.red.
-- **Zero-wait Library startup:** `< 5 ms` local SQLite pre-warm + concurrent Google *Likes*, *Playlists*, and *History* sync on app launch with optimistic *Like* updates.
+- **Rust core & preloader:** bumped Tokio runtime to 4 worker threads, added non-destructive SQLite migrations preserving multiple artists and `is_explicit`, and updated `TrackPreloader` to skip downloaded tracks and linear preloads during *Shuffle*.
 
 ### Fixed
-- **Stable search suggestions while typing:** fixed search-bar vertical geometry, smooth fade transitions, slot-anchored suggestion rows with matched-text highlighting (eliminating upward layout jumps), and fixed InnerTube *Playlists* search filter parameter."""
+- **Queue & session reliability:** prevented Rust/ExoPlayer queue index desync when adding duplicate tracks, persisted `savedStartOffset` in `PlaybackSessionStore` for queues > 80 tracks, added confirmation before deleting local playlists, and cleared all `cargo clippy` warnings."""
 
     private fun extractLocalizedMarkdown(
         rawMarkdown: String,

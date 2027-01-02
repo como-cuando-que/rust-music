@@ -198,6 +198,8 @@ fun HomeScreen(
     onAddToQueue: (Track) -> Unit,
     onToggleLike: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    onDownloadTrack: (Track) -> Unit = {},
+    onRemoveDownload: (String) -> Unit = {},
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenPlaylist: (String) -> Unit
@@ -569,6 +571,8 @@ fun HomeScreen(
                                         onAddToQueue = onAddToQueue,
                                         onToggleLike = onToggleLike,
                                         onAddToPlaylist = onAddToPlaylist,
+                                        onDownload = onDownloadTrack,
+                                        onRemoveDownload = onRemoveDownload,
                                         onOpenArtist = onOpenArtist,
                                         onCardClick = ::handleCardClick
                                     )

@@ -84,6 +84,7 @@ import com.ytmusic.rust.data.UpdateCheckInterval
 import com.ytmusic.rust.data.UpdateCheckResult
 import com.ytmusic.rust.data.VisualStyle
 import com.ytmusic.rust.playback.PlaybackController
+import com.ytmusic.rust.playback.TrackDownloadManager
 import com.ytmusic.rust.ui.components.AddToPlaylistDialog
 import com.ytmusic.rust.ui.components.FormattedReleaseNotes
 import com.ytmusic.rust.ui.components.adaptiveDialogContainerColor
@@ -259,6 +260,12 @@ fun YtMusicRoot(
     }
 
     LaunchedEffect(Unit) {
+        TrackDownloadManager.init(context, engine)
+        TrackDownloadManager.checkScheduledRegeneration()
+        TrackDownloadManager.syncAutoDownloadsIfNeeded()
+    }
+
+    LaunchedEffect(Unit) {
         val s = AppSettingsStore.current
         if (s.updateCheckInterval != UpdateCheckInterval.MANUAL) {
             val now = System.currentTimeMillis()
@@ -277,6 +284,30 @@ fun YtMusicRoot(
 
     fun toast(msg: String) {
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    fun downloadSingleTrack(track: Track) {
+        scope.launch {
+            val msg = TrackDownloadManager.downloadManual(track)
+            libraryRefreshTrigger++
+            toast(msg)
+        }
+    }
+
+    fun downloadTrackBatch(tracks: List<Track>) {
+        scope.launch {
+            val msg = TrackDownloadManager.downloadManualBatch(tracks)
+            libraryRefreshTrigger++
+            toast(msg)
+        }
+    }
+
+    fun removeDownloadedTrack(videoId: String) {
+        scope.launch {
+            TrackDownloadManager.removeDownload(videoId)
+            libraryRefreshTrigger++
+            toast("Descarga eliminada")
+        }
     }
 
     fun openAddToPlaylist(track: Track) {
@@ -418,9 +449,14 @@ fun YtMusicRoot(
                         onOpenAccount = { dismissActiveInputFocus(); showAccountDialog = true },
                         onPlayTrack = { controller.playTrack(it, autoRadio = true) },
                         onPlayNext = { controller.playNext(it); toast("Reproducir siguiente") },
-                        onAddToQueue = { controller.addToQueue(it); toast("Añadido a la cola") },
+                        onAddToQueue = {
+                            val added = controller.addToQueue(it)
+                            toast(if (added) "Añadido a la cola" else "Ya está en la cola")
+                        },
                         onToggleLike = ::toggleLikeTrack,
                         onAddToPlaylist = ::openAddToPlaylist,
+                        onDownloadTrack = ::downloadSingleTrack,
+                        onRemoveDownload = ::removeDownloadedTrack,
                         onOpenAlbum = { navController.navigate(Routes.album(it)) },
                         onOpenArtist = { navController.navigate(Routes.artist(it)) },
                         onOpenPlaylist = { navController.navigate(Routes.playlist(it)) }
@@ -450,9 +486,14 @@ fun YtMusicRoot(
                         retapTick = searchRetapTick,
                         onPlayTrack = { controller.playTrack(it, autoRadio = true) },
                         onPlayNext = { controller.playNext(it); toast("Reproducir siguiente") },
-                        onAddToQueue = { controller.addToQueue(it); toast("Añadido a la cola") },
+                        onAddToQueue = {
+                            val added = controller.addToQueue(it)
+                            toast(if (added) "Añadido a la cola" else "Ya está en la cola")
+                        },
                         onToggleLike = ::toggleLikeTrack,
                         onAddToPlaylist = ::openAddToPlaylist,
+                        onDownloadTrack = ::downloadSingleTrack,
+                        onRemoveDownload = ::removeDownloadedTrack,
                         onOpenAlbum = { navController.navigate(Routes.album(it)) },
                         onOpenArtist = { navController.navigate(Routes.artist(it)) },
                         onOpenPlaylist = { navController.navigate(Routes.playlist(it)) }
@@ -470,12 +511,18 @@ fun YtMusicRoot(
                         onOpenLogin = { navController.navigate(Routes.LOGIN) },
                         onPlayTracks = { tracks, idx, shuf -> controller.playTracks(tracks, idx, shuf) },
                         onPlayNext = { controller.playNext(it); toast("Reproducir siguiente") },
-                        onAddToQueue = { controller.addToQueue(it); toast("Añadido a la cola") },
+                        onAddToQueue = {
+                            val added = controller.addToQueue(it)
+                            toast(if (added) "Añadido a la cola" else "Ya está en la cola")
+                        },
                         onToggleLike = ::toggleLikeTrack,
                         onAddToPlaylist = ::openAddToPlaylist,
+                        onDownloadTrack = ::downloadSingleTrack,
+                        onRemoveDownload = ::removeDownloadedTrack,
                         onOpenLocalPlaylist = { navController.navigate(Routes.localPlaylist(it)) },
                         onOpenRemotePlaylist = { navController.navigate(Routes.playlist(it)) },
-                        onOpenArtist = { navController.navigate(Routes.artist(it)) }
+                        onOpenArtist = { navController.navigate(Routes.artist(it)) },
+                        onToast = ::toast
                     )
                 }
                 composable(Routes.SETTINGS) {
@@ -505,9 +552,15 @@ fun YtMusicRoot(
                         onBack = { navController.popBackStack() },
                         onPlayTracks = { tracks, idx, shuf -> controller.playTracks(tracks, idx, shuf) },
                         onPlayNext = { controller.playNext(it); toast("Reproducir siguiente") },
-                        onAddToQueue = { controller.addToQueue(it); toast("Añadido a la cola") },
+                        onAddToQueue = {
+                            val added = controller.addToQueue(it)
+                            toast(if (added) "Añadido a la cola" else "Ya está en la cola")
+                        },
                         onToggleLike = ::toggleLikeTrack,
                         onAddToPlaylist = ::openAddToPlaylist,
+                        onDownloadTrack = ::downloadSingleTrack,
+                        onDownloadTracks = ::downloadTrackBatch,
+                        onRemoveDownload = ::removeDownloadedTrack,
                         onOpenArtist = { navController.navigate(Routes.artist(it)) }
                     )
                 }
@@ -524,9 +577,14 @@ fun YtMusicRoot(
                         onPlayTracks = { tracks, idx, shuf -> controller.playTracks(tracks, idx, shuf) },
                         onPlayTrack = { controller.playTrack(it, autoRadio = true) },
                         onPlayNext = { controller.playNext(it); toast("Reproducir siguiente") },
-                        onAddToQueue = { controller.addToQueue(it); toast("Añadido a la cola") },
+                        onAddToQueue = {
+                            val added = controller.addToQueue(it)
+                            toast(if (added) "Añadido a la cola" else "Ya está en la cola")
+                        },
                         onToggleLike = ::toggleLikeTrack,
                         onAddToPlaylist = ::openAddToPlaylist,
+                        onDownloadTrack = ::downloadSingleTrack,
+                        onRemoveDownload = ::removeDownloadedTrack,
                         onOpenAlbum = { navController.navigate(Routes.album(it)) },
                         onOpenArtist = { navController.navigate(Routes.artist(it)) },
                         onOpenPlaylist = { navController.navigate(Routes.playlist(it)) }
@@ -546,10 +604,17 @@ fun YtMusicRoot(
                         onBack = { navController.popBackStack() },
                         onPlayTracks = { tracks, idx, shuf -> controller.playTracks(tracks, idx, shuf) },
                         onPlayNext = { controller.playNext(it); toast("Reproducir siguiente") },
-                        onAddToQueue = { controller.addToQueue(it); toast("Añadido a la cola") },
+                        onAddToQueue = {
+                            val added = controller.addToQueue(it)
+                            toast(if (added) "Añadido a la cola" else "Ya está en la cola")
+                        },
                         onToggleLike = ::toggleLikeTrack,
                         onAddToPlaylist = ::openAddToPlaylist,
-                        onOpenArtist = { navController.navigate(Routes.artist(it)) }
+                        onDownloadTrack = ::downloadSingleTrack,
+                        onDownloadTracks = ::downloadTrackBatch,
+                        onRemoveDownload = ::removeDownloadedTrack,
+                        onOpenArtist = { navController.navigate(Routes.artist(it)) },
+                        onToast = ::toast
                     )
                 }
                 composable(
@@ -565,10 +630,17 @@ fun YtMusicRoot(
                         onBack = { navController.popBackStack() },
                         onPlayTracks = { tracks, idx, shuf -> controller.playTracks(tracks, idx, shuf) },
                         onPlayNext = { controller.playNext(it); toast("Reproducir siguiente") },
-                        onAddToQueue = { controller.addToQueue(it); toast("Añadido a la cola") },
+                        onAddToQueue = {
+                            val added = controller.addToQueue(it)
+                            toast(if (added) "Añadido a la cola" else "Ya está en la cola")
+                        },
                         onToggleLike = ::toggleLikeTrack,
                         onAddToPlaylist = ::openAddToPlaylist,
-                        onOpenArtist = { navController.navigate(Routes.artist(it)) }
+                        onDownloadTrack = ::downloadSingleTrack,
+                        onDownloadTracks = ::downloadTrackBatch,
+                        onRemoveDownload = ::removeDownloadedTrack,
+                        onOpenArtist = { navController.navigate(Routes.artist(it)) },
+                        onToast = ::toast
                     )
                 }
             }
@@ -665,6 +737,8 @@ fun YtMusicRoot(
                     libraryRefreshTrigger++
                 },
                 onAddToPlaylist = ::openAddToPlaylist,
+                onDownloadTrack = ::downloadSingleTrack,
+                onRemoveDownload = ::removeDownloadedTrack,
                 onSkipToQueueIndex = controller::skipToQueueIndex,
                 onRemoveFromQueue = controller::removeFromQueue,
                 onMoveQueueItem = controller::moveQueueItem,

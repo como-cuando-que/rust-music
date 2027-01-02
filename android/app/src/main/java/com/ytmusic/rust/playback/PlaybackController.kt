@@ -305,7 +305,8 @@ class PlaybackController(
                         engine,
                         updated.tracks,
                         updated.currentIndex,
-                        updated.repeatMode
+                        updated.repeatMode,
+                        updated.shuffle
                     )
                     persistSession()
                 }
@@ -365,13 +366,18 @@ class PlaybackController(
         persistSession()
     }
 
-    fun addToQueue(track: Track) {
+    fun addToQueue(track: Track): Boolean {
         val ctrl = mediaController
         if (_state.value.queue.isEmpty() || ctrl == null) {
             playTrack(track, autoRadio = true)
-            return
+            return true
         }
+        val prevSize = _state.value.queue.size
         val qs = engine.queueAppend(listOf(track))
+        // Avoid desynchronizing ExoPlayer and Rust queue indices if track was already queued
+        if (qs.tracks.size == prevSize) {
+            return false
+        }
         _state.update { st ->
             st.copy(
                 queue = qs.tracks,
@@ -380,6 +386,7 @@ class PlaybackController(
         }
         ctrl.addMediaItem(track.toMediaItem())
         persistSession()
+        return true
     }
 
     fun removeFromQueue(index: Int) {
@@ -397,7 +404,7 @@ class PlaybackController(
                 currentTrack = qs.tracks.getOrNull(qs.currentIndex)
             )
         }
-        TrackPreloader.preloadUpcoming(context, engine, qs.tracks, qs.currentIndex, qs.repeatMode)
+        TrackPreloader.preloadUpcoming(context, engine, qs.tracks, qs.currentIndex, qs.repeatMode, qs.shuffle)
         persistSession()
         maybeExtendQueueForAutoplay()
     }
@@ -422,7 +429,7 @@ class PlaybackController(
                 currentTrack = qs.tracks.getOrNull(qs.currentIndex)
             )
         }
-        TrackPreloader.preloadUpcoming(context, engine, qs.tracks, qs.currentIndex, qs.repeatMode)
+        TrackPreloader.preloadUpcoming(context, engine, qs.tracks, qs.currentIndex, qs.repeatMode, qs.shuffle)
         persistSession()
         maybeExtendQueueForAutoplay()
     }
@@ -479,7 +486,8 @@ class PlaybackController(
                     engine,
                     updated.tracks,
                     updated.currentIndex,
-                    updated.repeatMode
+                    updated.repeatMode,
+                    updated.shuffle
                 )
                 if ((resumeIfEnded || ctrl?.playbackState == Player.STATE_ENDED) && ctrl != null && prevCount < ctrl.mediaItemCount) {
                     ctrl.seekToDefaultPosition(prevCount)
@@ -593,7 +601,7 @@ class PlaybackController(
     private fun refreshLikeStateAndRecordPlay(track: Track) {
         refreshLikeState(track.videoId)
         val st = _state.value
-        TrackPreloader.preloadUpcoming(context, engine, st.queue, st.currentIndex, st.repeatMode)
+        TrackPreloader.preloadUpcoming(context, engine, st.queue, st.currentIndex, st.repeatMode, st.shuffleEnabled)
 
         if (lastRecordedVideoId != track.videoId) {
             lastRecordedVideoId = track.videoId

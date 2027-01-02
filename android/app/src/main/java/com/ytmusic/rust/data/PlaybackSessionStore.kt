@@ -20,6 +20,7 @@ object PlaybackSessionStore {
     private const val KEY_TRACKS_JSON = "tracks_json"
     private const val KEY_INDEX = "current_index"
     private const val KEY_POSITION_MS = "position_ms"
+    private const val KEY_START_OFFSET = "saved_start_offset"
     private const val KEY_SHUFFLE = "shuffle"
     private const val KEY_REPEAT = "repeat_mode"
     private const val MAX_SAVED_TRACKS = 80
@@ -81,6 +82,7 @@ object PlaybackSessionStore {
         prefs(context).edit()
             .putString(KEY_TRACKS_JSON, arr.toString())
             .putInt(KEY_INDEX, relIndex)
+            .putInt(KEY_START_OFFSET, start)
             .putLong(KEY_POSITION_MS, positionMs.coerceAtLeast(0L))
             .putBoolean(KEY_SHUFFLE, shuffle)
             .putString(KEY_REPEAT, repeatMode.name)
@@ -90,7 +92,9 @@ object PlaybackSessionStore {
     fun updatePosition(context: Context, currentIndex: Int, positionMs: Long) {
         val sp = prefs(context)
         if (!sp.contains(KEY_TRACKS_JSON)) return
-        val relIndex = (currentIndex - savedStartOffset).coerceAtLeast(0)
+        val offset = sp.getInt(KEY_START_OFFSET, savedStartOffset)
+        savedStartOffset = offset
+        val relIndex = (currentIndex - offset).coerceAtLeast(0)
         sp.edit()
             .putInt(KEY_INDEX, relIndex)
             .putLong(KEY_POSITION_MS, positionMs.coerceAtLeast(0L))
@@ -141,6 +145,7 @@ object PlaybackSessionStore {
                 ?.let { name -> RepeatMode.entries.firstOrNull { it.name == name } }
                 ?: RepeatMode.OFF
             savedStartOffset = 0
+            sp.edit().putInt(KEY_START_OFFSET, 0).apply()
             SavedPlaybackSession(tracks, idx, pos, shuffle, repeat)
         }.getOrNull()
     }

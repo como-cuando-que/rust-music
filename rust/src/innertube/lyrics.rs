@@ -120,6 +120,12 @@ impl LyricsCache {
     }
 }
 
+impl Default for LyricsCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn provider_display_name(id: &str) -> &'static str {
     match id {
         "paxsenix_apple" => "PaxSenix • Apple Music",
@@ -189,7 +195,7 @@ pub fn clean_title(title: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn primary_artist_name(artist: &str) -> String {
+pub(crate) fn primary_artist_name(artist: &str) -> String {
     artist
         .split([',', '&', '•'])
         .next()
@@ -1838,6 +1844,7 @@ fn provider_requires_missing_config(provider_id: &str, opts: &LyricsQueryOptions
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn probe_single_lyrics_provider(
     client: &InnerTubeClient,
     cache: &LyricsCache,

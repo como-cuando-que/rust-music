@@ -59,7 +59,9 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
-        val mediaSourceFactory = DefaultMediaSourceFactory(AudioCacheManager.cacheDataSourceFactory(this))
+        val mediaSourceFactory = DefaultMediaSourceFactory(
+            OfflineAwareDataSource.Factory(AudioCacheManager.cacheDataSourceFactory(this))
+        )
             .setLoadErrorHandlingPolicy(errorPolicy)
 
         val player = ExoPlayer.Builder(this)
