@@ -51,6 +51,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,9 +70,12 @@ import coil.compose.AsyncImage
 import com.ytmusic.rust.R
 import com.ytmusic.rust.data.AppScreenCache
 import com.ytmusic.rust.data.AppSettingsStore
+import com.ytmusic.rust.data.HomeShelfCategory
 import com.ytmusic.rust.data.HomeShelfStyle
+import com.ytmusic.rust.data.NetworkMonitor
 import com.ytmusic.rust.data.PlayerSettings
 import com.ytmusic.rust.data.VisualStyle
+import com.ytmusic.rust.data.classifyHomeShelfCategory
 import com.ytmusic.rust.playback.TrackDownloadManager
 import com.ytmusic.rust.ui.components.AdaptiveFilterChip
 import com.ytmusic.rust.ui.components.AdaptivePullRefreshIndicator
@@ -92,7 +96,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.ytmusic_core.AccountInfo
 import uniffi.ytmusic_core.BrowseCard
+import uniffi.ytmusic_core.DownloadOrigin
+import uniffi.ytmusic_core.DownloadStatus
 import uniffi.ytmusic_core.ItemKind
+import java.util.Random
 import uniffi.ytmusic_core.Shelf
 import uniffi.ytmusic_core.Track
 import uniffi.ytmusic_core.YtMusicEngine
@@ -316,6 +323,7 @@ fun HomeScreen(
             }
             res.onSuccess { (triple, builtMix, _) ->
                 val (dedupHome, nextTok, dedupExp) = triple
+                AppScreenCache.isConfirmedOffline = false
                 AppScreenCache.homeShelves = dedupHome
                 AppScreenCache.homeContinuation = nextTok
                 AppScreenCache.exploreShelves = dedupExp
@@ -324,16 +332,22 @@ fun HomeScreen(
                 homeShelves = dedupHome
                 exploreShelves = dedupExp
                 mixShelf = builtMix
-                val allTitles = buildList {
-                    builtMix?.title?.let(::add)
-                    dedupHome.forEach { if (it.title.isNotBlank()) add(it.title) }
-                    dedupExp.forEach { if (it.title.isNotBlank()) add(it.title) }
-                }
-                AppSettingsStore.registerKnownHomeShelves(allTitles)
                 isLoading = false
                 isRefreshing = false
             }.onFailure { err ->
-                errorMsg = err.message ?: "No se pudo cargar el contenido"
+                val msg = err.message.orEmpty()
+                val looksOffline = !isOnline ||
+                    msg.contains("Network error", ignoreCase = true) ||
+                    msg.contains("dns", ignoreCase = true) ||
+                    msg.contains("timeout", ignoreCase = true) ||
+                    msg.contains("Unable to resolve", ignoreCase = true) ||
+                    msg.contains("Connect", ignoreCase = true)
+                if (looksOffline) {
+                    AppScreenCache.isConfirmedOffline = true
+                    errorMsg = null
+                } else {
+                    errorMsg = msg.ifBlank { "No se pudo cargar el contenido" }
+                }
                 isLoading = false
                 isRefreshing = false
             }
@@ -354,7 +368,6 @@ fun HomeScreen(
                     val merged = deduplicateShelves(homeShelves + next.shelves)
                     AppScreenCache.homeShelves = merged
                     homeShelves = merged
-                    AppSettingsStore.registerKnownHomeShelves(next.shelves.mapNotNull { it.title.takeIf(String::isNotBlank) })
                 }
             } else {
                 AppScreenCache.homeContinuation = null
@@ -364,6 +377,10 @@ fun HomeScreen(
     }
 
     LaunchedEffect(authVersion) {
+        if (!isOnline || AppScreenCache.isConfirmedOffline) {
+            isLoading = false
+            return@LaunchedEffect
+        }
         if (AppScreenCache.homeLoadedAuthVersion == authVersion &&
             AppScreenCache.homeShelves != null
         ) {
@@ -398,80 +415,201 @@ fun HomeScreen(
 
     val curTabState = tabListStates[selectedTab]
     val downloadsMap by TrackDownloadManager.downloads.collectAsState()
-    val offlineTracks = remember(downloadsMap) {
+    val completedDownloads = remember(downloadsMap) {
         downloadsMap.values
-            .filter { it.status == uniffi.ytmusic_core.DownloadStatus.COMPLETED }
+            .filter { it.status == DownloadStatus.COMPLETED }
             .sortedByDescending { it.downloadedAt }
-            .map { it.track }
     }
-    val manualOfflineTracks = remember(downloadsMap) {
-        downloadsMap.values
-            .filter {
-                it.status == uniffi.ytmusic_core.DownloadStatus.COMPLETED &&
-                    it.origin == uniffi.ytmusic_core.DownloadOrigin.MANUAL
-            }
-            .sortedByDescending { it.downloadedAt }
-            .map { it.track }
+    val offlineTracks = remember(completedDownloads) { completedDownloads.map { it.track } }
+    val manualOfflineTracks = remember(completedDownloads) {
+        completedDownloads.filter { it.origin == DownloadOrigin.MANUAL }.map { it.track }
     }
-    val autoOfflineTracks = remember(downloadsMap) {
-        downloadsMap.values
-            .filter {
-                it.status == uniffi.ytmusic_core.DownloadStatus.COMPLETED &&
-                    it.origin == uniffi.ytmusic_core.DownloadOrigin.AUTO
-            }
-            .sortedByDescending { it.downloadedAt }
-            .map { it.track }
+
+    val showOfflineMode = !isOnline || AppScreenCache.isConfirmedOffline
+    var offlineShuffleSeed by remember { mutableLongStateOf(AppScreenCache.offlineShuffleSeed) }
+    var likedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var mostPlayedIds by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    LaunchedEffect(downloadsMap.size, showOfflineMode) {
+        if (!showOfflineMode) return@LaunchedEffect
+        val (lk, mp) = withContext(Dispatchers.IO) {
+            val lIds = runCatching { engine.getLikedTracks() }
+                .getOrDefault(emptyList())
+                .mapTo(HashSet()) { it.videoId }
+            val mIds = runCatching { engine.getMostPlayedTracks(100u) }
+                .getOrDefault(emptyList())
+                .map { it.videoId }
+            lIds to mIds
+        }
+        likedIds = lk
+        mostPlayedIds = mp
     }
-    val showOfflineMode = !isOnline || (errorMsg != null && offlineTracks.isNotEmpty())
-    var wasOffline by remember { mutableStateOf(!isOnline) }
+
+    var wasOffline by remember { mutableStateOf(showOfflineMode) }
     LaunchedEffect(isOnline) {
         if (!isOnline) {
             wasOffline = true
             isLoading = false
             isRefreshing = false
-        } else if (wasOffline) {
+        } else if (wasOffline || AppScreenCache.isConfirmedOffline) {
             wasOffline = false
+            AppScreenCache.isConfirmedOffline = false
             loadAll(isPullRefresh = homeShelves.isNotEmpty())
         }
     }
 
-    val offlineShelves = remember(offlineTracks, manualOfflineTracks, autoOfflineTracks) {
-        if (offlineTracks.isEmpty()) emptyList()
-        else buildList {
-            if (manualOfflineTracks.isNotEmpty()) {
-                add(
-                    Shelf(
-                        title = "Tus descargas propias",
-                        items = manualOfflineTracks.map { it.toBrowseCard() },
-                        isList = false
-                    )
-                )
-            } else {
-                add(
-                    Shelf(
-                        title = "Descargadas recientemente",
-                        items = offlineTracks.take(15).map { it.toBrowseCard() },
-                        isList = false
-                    )
-                )
-            }
-            add(
-                Shelf(
-                    title = "Mezcla sin conexión",
-                    items = offlineTracks.take(24).map { it.toBrowseCard() },
-                    isList = true
+    // Distinct, non-duplicate offline sections powered by local SQLite likes/play counts + artist/album grouping
+    data class OfflineCardAction(
+        val card: BrowseCard,
+        val queueTracks: List<Track>,
+        val startIndex: Int
+    )
+    data class OfflineSection(
+        val title: String,
+        val category: HomeShelfCategory,
+        val entries: List<OfflineCardAction>,
+        val isList: Boolean
+    )
+
+    val offlineSections = remember(completedDownloads, likedIds, mostPlayedIds, offlineShuffleSeed) {
+        if (completedDownloads.isEmpty()) return@remember emptyList()
+        val allTracks = completedDownloads.map { it.track }
+        val trackById = allTracks.associateBy { it.videoId }
+        val sections = mutableListOf<OfflineSection>()
+
+        // 1. Quick Picks shuffled deterministically by session seed (pull-to-refresh rotates it)
+        val quickQueue = allTracks.shuffled(Random(offlineShuffleSeed)).take(20)
+        val quickTopIds = quickQueue.take(8).mapTo(HashSet()) { it.videoId }
+        sections.add(
+            OfflineSection(
+                title = "Selección rápida sin conexión",
+                category = HomeShelfCategory.QUICK_PICKS,
+                entries = quickQueue.mapIndexed { idx, tr ->
+                    OfflineCardAction(tr.toBrowseCard(), quickQueue, idx)
+                },
+                isList = true
+            )
+        )
+
+        // 2. Favorites downloaded (most played -> liked -> manually downloaded)
+        val favList = LinkedHashMap<String, Track>()
+        for (vid in mostPlayedIds) {
+            trackById[vid]?.let { favList.putIfAbsent(vid, it) }
+        }
+        for (vid in likedIds) {
+            trackById[vid]?.let { favList.putIfAbsent(vid, it) }
+        }
+        for (tr in manualOfflineTracks) {
+            favList.putIfAbsent(tr.videoId, tr)
+        }
+        val favTracks = favList.values.toList()
+        if (favTracks.isNotEmpty()) {
+            sections.add(
+                OfflineSection(
+                    title = "Tus favoritas descargadas",
+                    category = HomeShelfCategory.LISTEN_AGAIN,
+                    entries = favTracks.take(18).mapIndexed { idx, tr ->
+                        OfflineCardAction(tr.toBrowseCard(), favTracks, idx)
+                    },
+                    isList = false
                 )
             )
-            if (autoOfflineTracks.isNotEmpty()) {
-                add(
-                    Shelf(
-                        title = "Selección automática offline",
-                        items = autoOfflineTracks.take(20).map { it.toBrowseCard() },
-                        isList = false
-                    )
-                )
+        }
+
+        // 3. Mixes grouped by primary artist (>= 2 downloaded tracks)
+        val byArtist = LinkedHashMap<String, MutableList<Track>>()
+        for (tr in allTracks) {
+            val primary = tr.artists.firstOrNull()?.name?.trim().orEmpty()
+                .ifBlank {
+                    tr.artistDisplay
+                        .split(",", "•", "&", "feat.", "ft.")
+                        .firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                }
+            if (primary.isNotBlank()) {
+                byArtist.getOrPut(primary) { mutableListOf() }.add(tr)
             }
         }
+        val artistMixEntries = byArtist.entries
+            .filter { it.value.size >= 2 }
+            .sortedByDescending { it.value.size }
+            .take(14)
+            .map { (artistName, tracks) ->
+                val rep = tracks.first()
+                OfflineCardAction(
+                    card = BrowseCard(
+                        kind = ItemKind.PLAYLIST,
+                        title = "Mix de $artistName",
+                        subtitle = "${tracks.size} canciones sin conexión",
+                        videoId = rep.videoId,
+                        browseId = null,
+                        playlistId = null,
+                        thumbnailUrl = rep.thumbnailUrl,
+                        durationText = null,
+                        artistBrowseId = rep.artists.firstOrNull()?.browseId
+                    ),
+                    queueTracks = tracks,
+                    startIndex = 0
+                )
+            }
+        if (artistMixEntries.isNotEmpty()) {
+            sections.add(
+                OfflineSection(
+                    title = "Mixes por artista en tu dispositivo",
+                    category = HomeShelfCategory.MIXES,
+                    entries = artistMixEntries,
+                    isList = false
+                )
+            )
+        }
+
+        // 4. Albums (>= 2 downloaded tracks) + freshly added tracks not in top Quick Picks
+        val byAlbum = LinkedHashMap<String, MutableList<Track>>()
+        for (tr in allTracks) {
+            val alb = tr.albumTitle?.trim().orEmpty()
+            if (alb.isNotBlank()) {
+                byAlbum.getOrPut(alb) { mutableListOf() }.add(tr)
+            }
+        }
+        val albumEntries = byAlbum.entries
+            .filter { it.value.size >= 2 }
+            .sortedByDescending { it.value.size }
+            .take(10)
+            .map { (albumName, tracks) ->
+                val rep = tracks.first()
+                OfflineCardAction(
+                    card = BrowseCard(
+                        kind = ItemKind.ALBUM,
+                        title = albumName,
+                        subtitle = "${rep.artistDisplay} • ${tracks.size} canciones",
+                        videoId = rep.videoId,
+                        browseId = rep.albumBrowseId,
+                        playlistId = null,
+                        thumbnailUrl = rep.thumbnailUrl,
+                        durationText = null,
+                        artistBrowseId = rep.artists.firstOrNull()?.browseId
+                    ),
+                    queueTracks = tracks,
+                    startIndex = 0
+                )
+            }
+        val recentDistinct = allTracks.filterNot { it.videoId in quickTopIds }.take(12)
+        val albumAndRecentEntries = albumEntries + recentDistinct.mapIndexed { idx, tr ->
+            OfflineCardAction(tr.toBrowseCard(), recentDistinct, idx)
+        }
+        if (albumAndRecentEntries.isNotEmpty()) {
+            sections.add(
+                OfflineSection(
+                    title = if (albumEntries.isNotEmpty()) "Álbumes y recién descargadas" else "Recién descargadas",
+                    category = HomeShelfCategory.ALBUMS_EXPLORE,
+                    entries = albumAndRecentEntries,
+                    isList = false
+                )
+            )
+        }
+
+        sections
     }
 
     val shouldLoadMore by remember(selectedTab, curTabState, showOfflineMode) {
@@ -535,20 +673,22 @@ fun HomeScreen(
             }
         }
 
-        // 4 Organized Sub-Tabs
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            itemsIndexed(HOME_SUB_TABS) { idx, label ->
-                AdaptiveFilterChip(
-                    selected = selectedTab == idx,
-                    onClick = {
-                        selectedTab = idx
-                        AppScreenCache.homeSelectedTab = idx
-                    },
-                    label = label
-                )
+        // 4 Organized Sub-Tabs (hidden when offline since offline Home shows unified smart sections)
+        if (!showOfflineMode) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                itemsIndexed(HOME_SUB_TABS) { idx, label ->
+                    AdaptiveFilterChip(
+                        selected = selectedTab == idx,
+                        onClick = {
+                            selectedTab = idx
+                            AppScreenCache.homeSelectedTab = idx
+                        },
+                        label = label
+                    )
+                }
             }
         }
 
@@ -632,78 +772,108 @@ fun HomeScreen(
 
         when {
             showOfflineMode -> {
-                if (offlineShelves.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize().padding(32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "No tienes canciones descargadas todavía.\nCuando vuelvas a conectarte, podrás descargar música para escucharla aquí sin conexión.",
-                            color = YtTextSecondary,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp
+                PullToRefreshBox(
+                    isRefreshing = isRefreshing,
+                    onRefresh = {
+                        NetworkMonitor.recheck()
+                        if (NetworkMonitor.isOnline.value) {
+                            AppScreenCache.isConfirmedOffline = false
+                            loadAll(isPullRefresh = true)
+                        } else {
+                            val nextSeed = System.currentTimeMillis()
+                            AppScreenCache.offlineShuffleSeed = nextSeed
+                            offlineShuffleSeed = nextSeed
+                        }
+                    },
+                    state = pullState,
+                    indicator = {
+                        AdaptivePullRefreshIndicator(
+                            state = pullState,
+                            isRefreshing = isRefreshing
                         )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 184.dp, top = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        offlineShelves.forEachIndexed { sIdx, shelf ->
-                            val shelfKey = AppSettingsStore.normalizeShelfKey(shelf.title)
-                            val shelfStyle = settings.homeShelfStyles[shelfKey]
-                                ?: if (shelf.isList) HomeShelfStyle.LIST_4_ROWS else HomeShelfStyle.GRID_CARDS
-                            item(key = "off_hdr_$sIdx") {
-                                Text(
-                                    text = shelf.title,
-                                    color = YtTextPrimary,
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .padding(horizontal = 16.dp)
-                                        .padding(top = if (sIdx == 0) 4.dp else 10.dp)
-                                )
-                            }
-                            item(key = "off_body_${sIdx}_${shelfStyle.name}") {
-                                if (shelfStyle == HomeShelfStyle.LIST_4_ROWS) {
-                                    HorizontalFourRowShelf(
-                                        items = shelf.items,
-                                        currentVideoId = currentVideoId,
-                                        onPlayTrack = { tr ->
-                                            val idx = offlineTracks.indexOfFirst { it.videoId == tr.videoId }.coerceAtLeast(0)
-                                            onPlayTracks(offlineTracks, idx, false)
-                                        },
-                                        onPlayNext = onPlayNext,
-                                        onAddToQueue = onAddToQueue,
-                                        onToggleLike = onToggleLike,
-                                        onAddToPlaylist = onAddToPlaylist,
-                                        onDownload = onDownloadTrack,
-                                        onRemoveDownload = onRemoveDownload,
-                                        onOpenArtist = onOpenArtist,
-                                        onCardClick = { card ->
-                                            val vid = card.videoId ?: return@HorizontalFourRowShelf
-                                            val idx = offlineTracks.indexOfFirst { it.videoId == vid }.coerceAtLeast(0)
-                                            onPlayTracks(offlineTracks, idx, false)
-                                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (offlineSections.isEmpty()) {
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            item {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(32.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "No tienes canciones descargadas todavía.\nCuando vuelvas a conectarte, podrás descargar música para escucharla aquí sin conexión.",
+                                        color = YtTextSecondary,
+                                        fontSize = 14.sp,
+                                        lineHeight = 20.sp
                                     )
-                                } else {
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        itemsIndexed(
-                                            items = shelf.items,
-                                            key = { iIdx, card -> "off_c_${sIdx}_${iIdx}_${card.videoId ?: card.title}" }
-                                        ) { _, card ->
-                                            CarouselCardItem(
-                                                card = card,
-                                                onClick = {
-                                                    val vid = card.videoId ?: return@CarouselCardItem
-                                                    val idx = offlineTracks.indexOfFirst { it.videoId == vid }.coerceAtLeast(0)
+                                }
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 184.dp, top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            offlineSections.forEachIndexed { sIdx, sec ->
+                                val shelfStyle = settings.homeShelfStyles[sec.category.key]
+                                    ?: if (sec.isList) HomeShelfStyle.LIST_4_ROWS else sec.category.defaultStyle
+                                val items = sec.entries.map { it.card }
+                                val entryByCard = sec.entries.associateBy { "${it.card.title}|${it.card.videoId}|${it.card.subtitle}" }
+                                item(key = "off_hdr_$sIdx") {
+                                    Text(
+                                        text = sec.title,
+                                        color = YtTextPrimary,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .padding(horizontal = 16.dp)
+                                            .padding(top = if (sIdx == 0) 4.dp else 10.dp)
+                                    )
+                                }
+                                item(key = "off_body_${sIdx}_${shelfStyle.name}_$offlineShuffleSeed") {
+                                    if (shelfStyle == HomeShelfStyle.LIST_4_ROWS) {
+                                        HorizontalFourRowShelf(
+                                            items = items,
+                                            currentVideoId = currentVideoId,
+                                            onPlayTrack = { tr ->
+                                                val match = sec.entries.firstOrNull { it.card.videoId == tr.videoId }
+                                                if (match != null) {
+                                                    onPlayTracks(match.queueTracks, match.startIndex, false)
+                                                } else {
+                                                    val idx = offlineTracks.indexOfFirst { it.videoId == tr.videoId }.coerceAtLeast(0)
                                                     onPlayTracks(offlineTracks, idx, false)
                                                 }
-                                            )
+                                            },
+                                            onPlayNext = onPlayNext,
+                                            onAddToQueue = onAddToQueue,
+                                            onToggleLike = onToggleLike,
+                                            onAddToPlaylist = onAddToPlaylist,
+                                            onDownload = onDownloadTrack,
+                                            onRemoveDownload = onRemoveDownload,
+                                            onOpenArtist = onOpenArtist,
+                                            onCardClick = { card ->
+                                                val match = entryByCard["${card.title}|${card.videoId}|${card.subtitle}"]
+                                                if (match != null) {
+                                                    onPlayTracks(match.queueTracks, match.startIndex, false)
+                                                }
+                                            }
+                                        )
+                                    } else {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 16.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            itemsIndexed(
+                                                items = sec.entries,
+                                                key = { iIdx, entry -> "off_c_${sIdx}_${iIdx}_${entry.card.title}_${entry.card.videoId}" }
+                                            ) { _, entry ->
+                                                CarouselCardItem(
+                                                    card = entry.card,
+                                                    onClick = { onPlayTracks(entry.queueTracks, entry.startIndex, false) }
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -773,13 +943,12 @@ fun HomeScreen(
                             }
                         }
                         shelvesForTab.forEachIndexed { sIdx, shelf ->
-                            val shelfKey = AppSettingsStore.normalizeShelfKey(shelf.title)
-                            val shelfStyle = settings.homeShelfStyles[shelfKey]
-                                ?: if (shelf.isList || shelf.title == MIX_SHELF_TITLE) {
-                                    HomeShelfStyle.LIST_4_ROWS
-                                } else {
-                                    HomeShelfStyle.GRID_CARDS
-                                }
+                            val category = classifyHomeShelfCategory(
+                                title = shelf.title,
+                                isList = shelf.isList || shelf.title == MIX_SHELF_TITLE,
+                                isVideo = isVideoShelf(shelf)
+                            )
+                            val shelfStyle = settings.homeShelfStyles[category.key] ?: category.defaultStyle
 
                             if (shelf.title.isNotBlank()) {
                                 item(

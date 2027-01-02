@@ -74,13 +74,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import dev.chrisbanes.haze.HazeState
+import java.util.UUID
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -143,7 +147,35 @@ data class TrackActionSheetRequest(
 )
 
 val LocalMainHazeState = compositionLocalOf<HazeState?> { null }
+val LocalActiveHazeSource = compositionLocalOf<HazeState?> { null }
 val LocalTrackActionSheetLauncher = compositionLocalOf<((TrackActionSheetRequest) -> Unit)?> { null }
+
+/**
+ * Root-level modal portal state so dialogs declared inside `NavHost` screens
+ * (`LibraryScreen`, `DetailScreens`, `SettingsScreen`) project cleanly OUTSIDE
+ * `liquidGlassSource(mainHazeState)`, preventing Haze circular RenderNode crashes
+ * while delivering live Liquid Glass blur over the entire app (including MiniPlayer & NavBar).
+ */
+class RootModalPortalState {
+    private val _entries = mutableStateListOf<Pair<String, @Composable () -> Unit>>()
+    val entries: List<Pair<String, @Composable () -> Unit>>
+        get() = _entries
+
+    fun register(id: String, content: @Composable () -> Unit) {
+        val idx = _entries.indexOfFirst { it.first == id }
+        if (idx >= 0) {
+            _entries[idx] = id to content
+        } else {
+            _entries.add(id to content)
+        }
+    }
+
+    fun unregister(id: String) {
+        _entries.removeAll { it.first == id }
+    }
+}
+
+val LocalRootModalPortal = compositionLocalOf<RootModalPortalState?> { null }
 
 private val NON_ARTIST_SUBTITLE_LABELS = setOf(
     "canción", "cancion", "song",
@@ -1047,11 +1079,59 @@ fun AdaptiveInTreeDialog(
     dismissButton: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val activeHazeSource = LocalActiveHazeSource.current
+    val portal = LocalRootModalPortal.current
+
+    if (activeHazeSource != null && portal != null) {
+        val modalId = remember { UUID.randomUUID().toString() }
+        val latestContent by rememberUpdatedState<@Composable () -> Unit> {
+            AdaptiveInTreeDialogContent(
+                onDismissRequest = onDismissRequest,
+                title = title,
+                subtitle = subtitle,
+                hazeState = hazeState,
+                leadingHeader = leadingHeader,
+                confirmButton = confirmButton,
+                dismissButton = dismissButton,
+                content = content
+            )
+        }
+        DisposableEffect(portal, modalId) {
+            portal.register(modalId) { latestContent() }
+            onDispose { portal.unregister(modalId) }
+        }
+        return
+    }
+
+    AdaptiveInTreeDialogContent(
+        onDismissRequest = onDismissRequest,
+        title = title,
+        subtitle = subtitle,
+        hazeState = hazeState,
+        leadingHeader = leadingHeader,
+        confirmButton = confirmButton,
+        dismissButton = dismissButton,
+        content = content
+    )
+}
+
+@Composable
+private fun AdaptiveInTreeDialogContent(
+    onDismissRequest: () -> Unit,
+    title: String? = null,
+    subtitle: String? = null,
+    hazeState: HazeState? = LocalMainHazeState.current,
+    leadingHeader: (@Composable () -> Unit)? = null,
+    confirmButton: (@Composable () -> Unit)? = null,
+    dismissButton: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
     val settings = LocalPlayerSettings.current
     val coverPalette = LocalCoverPalette.current
     val glass = settings.visualStyle == VisualStyle.LIQUID_GLASS
     val isMatYou = settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null
     val dialogShape = adaptiveDialogShape()
+    val safeHaze = hazeState?.takeIf { it !== LocalActiveHazeSource.current }
 
     BackHandler(enabled = true) { onDismissRequest() }
 
@@ -1073,7 +1153,7 @@ fun AdaptiveInTreeDialog(
                 .liquidGlass(
                     enabled = true,
                     shape = dialogShape,
-                    hazeState = hazeState,
+                    hazeState = safeHaze,
                     blurDp = settings.liquidGlassBlurDp,
                     transparency = settings.liquidGlassTransparency,
                     elevated = true,

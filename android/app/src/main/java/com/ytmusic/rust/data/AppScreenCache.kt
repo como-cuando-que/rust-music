@@ -18,6 +18,8 @@ object AppScreenCache {
     var homeContinuation: String? = null
     var homeMixShelf: Shelf? = null
     var homeLoadedAuthVersion: Int = -1
+    var isConfirmedOffline: Boolean = false
+    var offlineShuffleSeed: Long = System.currentTimeMillis()
 
     var librarySelectedTab: Int = 0
     var libraryLiked: List<Track>? = null

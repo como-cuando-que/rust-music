@@ -130,6 +130,7 @@ import com.ytmusic.rust.data.AppUpdater
 import com.ytmusic.rust.data.AutoDownloadRegenerateInterval
 import com.ytmusic.rust.data.CACHE_SIZE_OPTIONS_MB
 import com.ytmusic.rust.data.CoverStyle
+import com.ytmusic.rust.data.HomeShelfCategory
 import com.ytmusic.rust.data.HomeShelfStyle
 import com.ytmusic.rust.data.LyricsFontSize
 import com.ytmusic.rust.data.MiniPlayerButton
@@ -1041,33 +1042,37 @@ fun SettingsScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            "Elige Cuadros o Lista de 4 hacia la derecha para cada sección",
+                            "Elige Cuadros o Lista de 4 para cada categoría de Inicio",
                             color = YtTextSecondary,
                             fontSize = 11.sp
                         )
                     }
                 }
-                settings.knownHomeShelves.forEachIndexed { idx, shelfTitle ->
-                    val defaultIsList = shelfTitle.equals("Me gusta y sugerencias", ignoreCase = true) ||
-                        shelfTitle.lowercase().contains("mixes de canciones") ||
-                        shelfTitle.lowercase().contains("tendencias")
-                    val curStyle = settings.homeShelfStyles[AppSettingsStore.normalizeShelfKey(shelfTitle)]
-                        ?: if (defaultIsList) HomeShelfStyle.LIST_4_ROWS else HomeShelfStyle.GRID_CARDS
+                HomeShelfCategory.entries.forEachIndexed { idx, category ->
+                    val curStyle = settings.homeShelfStyles[category.key] ?: category.defaultStyle
                     if (idx > 0) HorizontalDivider(color = YtDivider)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = shelfTitle,
+                            text = category.label,
                             color = YtTextPrimary,
-                            fontSize = 13.sp,
+                            fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = category.description,
+                            color = YtTextSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             HomeShelfStyle.entries.forEach { st ->
                                 AdaptiveFilterChip(
                                     selected = curStyle == st,
-                                    onClick = { AppSettingsStore.setHomeShelfStyle(shelfTitle, st) },
+                                    onClick = { AppSettingsStore.setHomeCategoryStyle(category, st) },
                                     label = st.label
                                 )
                             }

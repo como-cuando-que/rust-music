@@ -95,8 +95,11 @@ import com.ytmusic.rust.ui.components.AdaptiveInTreeDialog
 import com.ytmusic.rust.ui.components.AdaptiveTrackActionSheet
 import com.ytmusic.rust.ui.components.AddToPlaylistDialog
 import com.ytmusic.rust.ui.components.FormattedReleaseNotes
+import com.ytmusic.rust.ui.components.LocalActiveHazeSource
 import com.ytmusic.rust.ui.components.LocalMainHazeState
+import com.ytmusic.rust.ui.components.LocalRootModalPortal
 import com.ytmusic.rust.ui.components.LocalTrackActionSheetLauncher
+import com.ytmusic.rust.ui.components.RootModalPortalState
 import com.ytmusic.rust.ui.components.TrackActionSheetRequest
 import com.ytmusic.rust.ui.components.liquidGlass
 import com.ytmusic.rust.ui.components.liquidGlassSource
@@ -348,12 +351,19 @@ fun YtMusicRoot(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) {
+                NetworkMonitor.recheck()
                 updateCheckTick++
                 TrackDownloadManager.checkScheduledRegeneration()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(currentRoute) {
+        if (currentRoute == Routes.HOME) {
+            NetworkMonitor.recheck()
+        }
     }
 
     LaunchedEffect(updateCheckTick, isOnline) {
@@ -448,6 +458,7 @@ fun YtMusicRoot(
     }
 
     val mainHazeState = remember { HazeState() }
+    val rootModalPortal = remember { RootModalPortalState() }
     var coverPalette by remember { mutableStateOf<CoverColorPalette?>(null) }
     LaunchedEffect(playbackState.currentTrack?.thumbnailUrl) {
         coverPalette = extractCoverPalette(context, playbackState.currentTrack?.thumbnailUrl)
@@ -456,6 +467,7 @@ fun YtMusicRoot(
     YtMusicTheme(settings = settings, coverPalette = coverPalette) {
     CompositionLocalProvider(
         LocalMainHazeState provides (if (settings.liquidGlassEnabled) mainHazeState else null),
+        LocalRootModalPortal provides rootModalPortal,
         LocalTrackActionSheetLauncher provides { req -> dismissActiveInputFocus(); activeTrackSheet = req }
     ) {
     Box(modifier = Modifier.fillMaxSize().background(YtBlack)) {
@@ -472,6 +484,9 @@ fun YtMusicRoot(
                     }
                 )
         ) {
+            CompositionLocalProvider(
+                LocalActiveHazeSource provides (if (settings.liquidGlassEnabled) mainHazeState else null)
+            ) {
             val tabOrder = remember {
                 mapOf(
                     Routes.HOME to 0,
@@ -756,6 +771,7 @@ fun YtMusicRoot(
                         onToast = ::toast
                     )
                 }
+            }
             }
         }
 
@@ -1102,6 +1118,11 @@ fun YtMusicRoot(
             hazeState = if (settings.liquidGlassEnabled) mainHazeState else null,
             onDismiss = { activeTrackSheet = null }
         )
+
+        // Root Modal Portal: renders dialogs declared inside NavHost OUTSIDE liquidGlassSource(mainHazeState)
+        rootModalPortal.entries.forEach { (_, overlay) ->
+            overlay()
+        }
     }
     }
     }

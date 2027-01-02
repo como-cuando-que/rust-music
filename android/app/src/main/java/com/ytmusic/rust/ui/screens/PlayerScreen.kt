@@ -111,6 +111,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -174,6 +175,7 @@ import com.ytmusic.rust.ui.components.AppleFullBleedCover
 import com.ytmusic.rust.ui.components.BlurredAlbumBackdrop
 import com.ytmusic.rust.ui.components.CenteredLoading
 import com.ytmusic.rust.ui.components.LiquidGlassSlider
+import com.ytmusic.rust.ui.components.LocalActiveHazeSource
 import com.ytmusic.rust.ui.components.adaptiveDialogContainerColor
 import com.ytmusic.rust.ui.components.adaptiveDialogModifier
 import com.ytmusic.rust.ui.components.adaptiveDialogShape
@@ -978,6 +980,9 @@ fun FullPlayerScreen(
                 .fillMaxSize()
                 .then(if (glass) Modifier.liquidGlassSource(playerHazeState) else Modifier)
         ) {
+            CompositionLocalProvider(
+                LocalActiveHazeSource provides (if (glass) playerHazeState else null)
+            ) {
             BlurredAlbumBackdrop(
                 artworkUrl = track.thumbnailUrl,
                 backdropBlurPercent = settings.backdropBlurPercent,
@@ -1058,6 +1063,7 @@ fun FullPlayerScreen(
                         }
                     }
                 }
+            }
             }
         }
 

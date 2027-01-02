@@ -7,6 +7,16 @@ All notable changes to **Rust Music** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2027-01-02
+
+### Fixed
+- **Liquid Glass circular `HazeState` crashes:** Added a root-level modal portal (`RootModalPortalState`) in `YtMusicRoot` plus a cycle-prevention guard (`LocalActiveHazeSource`) so all 9 `AdaptiveInTreeDialog` overlays launched inside `NavHost` (*Renew Downloads list* inside/outside the playlist and in *Settings*, *What's New*, *Fixed Lyrics Source*, *Custom Limit*, and *Create / Delete playlists*) project cleanly outside `liquidGlassSource(mainHazeState)` with live blur over the entire screen.
+- **Immediate & persistent offline Home detection:** Fixed `NetworkMonitor.onLost` to mark offline immediately without querying Android's dying interface synchronously (followed by a 400 ms debounced handoff re-check), and persisted `AppScreenCache.isConfirmedOffline` so returning from the *Downloads* playlist keeps *Home* in offline mode until connectivity returns.
+
+### Changed
+- **Distinct, non-duplicate offline Home sections:** Hides the 4 unused online tabs while offline and replaces repeated lists with 4 distinct SQLite-backed sections (*Offline Quick Picks* reshuffled on pull-to-refresh, *Your Downloaded Favorites*, *On-Device Artist Mixes*, and *Albums & Recently Downloaded*). Exported `get_most_played_tracks` from `ytmusic_core`.
+- **Grouped Home shelf layout settings:** Consolidated the unbounded dynamic shelf list in *Settings → Interface & Navigation* into **5 clean categories** (*Quick Picks & Suggestions*, *Listen Again & Favorites*, *Mixes, Radios & Playlists*, *Music Videos*, and *Albums, Trends & Releases*).
+
 ## [0.5.0] - 2027-01-02
 
 ### Added

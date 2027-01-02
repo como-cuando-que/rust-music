@@ -69,39 +69,21 @@ object AppUpdater {
     @Volatile
     private var cachedTagBlocks: Pair<String, List<ReleaseNoteBlock>>? = null
 
-    private const val LOCAL_CURRENT_NOTES_ES = """### Añadido
-- **Descarga offline completa (audio + letras + carátula + carátula animada):** las descargas ahora guardan también letras sincronizadas/karaoke en SQLite y el `.mp4` directo de la carátula animada (Apple Music AVC SDR) para reproducción 100% sin conexión.
-- **Modo Inicio sin conexión automático:** cuando no hay internet, *Inicio* muestra tus canciones descargadas en el mismo formato de estanterías (*Lista de 4* / *Cuadros*) con indicador visual *Sin conexión*, y se actualiza solo en cuanto regresa la red.
-- **Descargas automáticas basadas en tus gustos:** prioriza tus *Me gusta* y *canciones más reproducidas* con interruptor opcional *«Combinar con recomendaciones»* (desactivado por defecto) y nueva opción de **renovación diaria**.
-- **Carátula en movimiento en el MiniPlayer:** cuando la canción actual tiene portada animada (local o en caché/red), se muestra también en el reproductor minimizado usando un único decodificador de video activo.
-- **Actualizaciones automáticas con ETag:** comprobación silenciosa cada 12 horas sin saturar GitHub (HTTP `304`) y aviso con botones **Descargar** o **Recordar más tarde** (24 h).
+    private const val LOCAL_CURRENT_NOTES_ES = """### Corregido
+- **Crashes por recursión circular de Liquid Glass (`HazeState`):** añadido un **Portal Raíz de Modales** (`RootModalPortalState`) en `YtMusicRoot` y una guarda anti-recursión (`LocalActiveHazeSource`) para los 9 diálogos abiertos desde pantallas hijas de `NavHost`: *Renovar lista de descargas* (dentro y fuera de la playlist y en Ajustes), *Novedades de esta versión*, *Fuente preferida fija*, *Límite personalizado* y *Crear / Eliminar playlists*.
+- **Detección inmediata y persistente de «Inicio sin conexión»:** `NetworkMonitor` marca desconexión al instante en `onLost` (sin esperar a que caiga una petición) con revalidación diferida de 400 ms, y `AppScreenCache.isConfirmedOffline` evita que *Inicio* regrese al menú online viejo al entrar y salir de la playlist *Descargas*.
 
-### Cambiado
-- **Cohesión visual total *in-tree*:** todos los menús de 3 puntos (`⋮` / `•••`), selector Aleatorio/Repetir, hoja de acciones de canción en *Inicio/Buscar/Playlists/Biblioteca*, diálogos modales, controles de *Ajustes* y gestos de deslizar en la cola ahora renderizan **cristal real Liquid Glass** y **paleta expresiva Material You** en vivo.
-- **Ícono de la app actualizado:** ahora coincide 1:1 con el logo degradado y brillante del repositorio (`assets/logo.svg`), incluyendo soporte monocromo para Android 13+.
-- **Playlist «Descargas» fijada arriba:** ahora aparece primero en *Biblioteca → Playlists*, antes de las playlists de YouTube Music.
+### Mejorado
+- **Apartados de *Inicio sin conexión* sin listas repetidas:** ahora oculta los 4 chips online sin uso y organiza tus descargas en 4 secciones distintas alimentadas por SQLite (*Selección rápida sin conexión* barajada al refrescar, *Tus favoritas descargadas*, *Mixes por artista en tu dispositivo* y *Álbumes y recién descargadas*).
+- **Diseño de apartados en *Inicio* agrupado:** reducido de decenas de títulos dinámicos a **5 categorías claras** (*Selección rápida*, *Volver a escuchar y favoritos*, *Mixes y playlists*, *Vídeos musicales* y *Álbumes, tendencias y lanzamientos*)."""
 
-### Corregido
-- **Franja negra superior en playlists/álbumes/artistas:** degradado ambiental continuo desde `y = 0` detrás de la flecha de retroceso flotante.
-- **Navegación de regreso en las 4 pestañas:** pulsar *Inicio*, *Buscar*, *Biblioteca* o *Ajustes* estando en cualquier sub-pantalla regresa correctamente a su raíz y mantiene resaltada la pestaña activa.
-- **Avatar de Google en *Ajustes → Cuenta y datos*:** ahora muestra tu foto de perfil real (`=s256-c`) y la refresca automáticamente en segundo plano."""
-
-    private const val LOCAL_CURRENT_NOTES_EN = """### Added
-- **Complete offline download bundle (audio + lyrics + cover + animated cover):** downloads now persist synced/karaoke lyrics in SQLite and the direct Apple Music AVC SDR `.mp4` motion cover for true zero-network playback.
-- **Automatic offline Home mode:** when disconnected, *Home* renders your downloaded tracks in the same shelf layout (*4-Row List* / *Cards*) with an *Offline* indicator and automatically refreshes as soon as connectivity returns.
-- **Taste-driven auto-downloads:** prioritizes your *Likes* and *most-played tracks* with an optional *«Blend with recommendations»* toggle (off by default) and a new **Daily** regeneration schedule.
-- **Animated cover in MiniPlayer:** displays the motion artwork on the minimized player using a single active video decoder at a time.
-- **Automatic ETag-cached updater:** silently checks every 12 hours without hitting GitHub rate limits (HTTP `304`) and prompts with **Download** or **Remind later** (24h).
+    private const val LOCAL_CURRENT_NOTES_EN = """### Fixed
+- **Liquid Glass circular `HazeState` crashes:** introduced a **Root Modal Portal** (`RootModalPortalState`) in `YtMusicRoot` plus a cycle-prevention guard (`LocalActiveHazeSource`) fixing all 9 dialogs opened from screens inside `NavHost`: *Renew Downloads list* (inside/outside the playlist and in Settings), *What's New*, *Fixed Lyrics Source*, *Custom Limit*, and *Create / Delete playlists*.
+- **Immediate & persistent offline Home detection:** `NetworkMonitor` now marks offline immediately on `onLost` with a 400 ms debounced handoff re-check, and `AppScreenCache.isConfirmedOffline` keeps *Home* in offline mode when returning from the *Downloads* playlist until connectivity truly returns.
 
 ### Changed
-- **Full in-tree visual cohesion:** every 3-dot track menu (`⋮` / `•••`), Shuffle/Repeat popover, action sheets across *Home/Search/Playlists/Library*, dialogs, *Settings* controls, and queue swipe-action pills now render true live **Liquid Glass** blur and **Material You Expressive** palettes.
-- **Updated app icon:** matches the repository's glossy gradient `assets/logo.svg` 1:1 with Android 13+ monochrome support.
-- **Pinned «Descargas» playlist:** now appears at the very top of *Library → Playlists* above remote YouTube Music playlists.
-
-### Fixed
-- **Top black bar in playlists/albums/artists:** continuous full-bleed atmospheric gradient starting at `y = 0` behind a floating back button.
-- **4-tab back-to-root navigation:** tapping *Home*, *Search*, *Library*, or *Settings* while inside any nested detail screen cleanly pops back to that tab's root while keeping the active tab highlighted.
-- **Google avatar in *Settings → Account & Data*:** displays your actual profile photo (`=s256-c`) and refreshes it automatically in the background."""
+- **Distinct non-duplicate offline Home sections:** hides the 4 unused online tabs while offline and organizes downloads into 4 genuinely distinct sections powered by SQLite (*Offline Quick Picks* reshuffled on pull-to-refresh, *Your Downloaded Favorites*, *On-Device Artist Mixes*, and *Albums & Recently Downloaded*).
+- **Grouped Home shelf layout settings:** consolidated the growing list of dynamic shelf titles into **5 clean categories** (*Quick Picks & Suggestions*, *Listen Again & Favorites*, *Mixes & Playlists*, *Music Videos*, and *Albums, Trends & Releases*)."""
 
     private fun extractLocalizedMarkdown(
         rawMarkdown: String,

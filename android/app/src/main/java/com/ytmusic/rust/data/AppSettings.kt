@@ -68,6 +68,75 @@ enum class HomeShelfStyle(val label: String) {
     LIST_4_ROWS("Lista de 4")
 }
 
+enum class HomeShelfCategory(
+    val key: String,
+    val label: String,
+    val description: String,
+    val defaultStyle: HomeShelfStyle
+) {
+    QUICK_PICKS(
+        key = "cat_quick_picks",
+        label = "Selección rápida y sugerencias",
+        description = "Me gusta y sugerencias, Selección rápida, Mezcla sin conexión",
+        defaultStyle = HomeShelfStyle.LIST_4_ROWS
+    ),
+    LISTEN_AGAIN(
+        key = "cat_listen_again",
+        label = "Volver a escuchar y favoritos",
+        description = "Volver a escuchar, Favoritos olvidados, Tus favoritas descargadas",
+        defaultStyle = HomeShelfStyle.GRID_CARDS
+    ),
+    MIXES(
+        key = "cat_mixes",
+        label = "Mixes, radios y playlists",
+        description = "Mixes para ti, Covers, Clásicos, Estados de ánimo, Mixes por artista",
+        defaultStyle = HomeShelfStyle.GRID_CARDS
+    ),
+    VIDEOS(
+        key = "cat_videos",
+        label = "Vídeos musicales",
+        description = "Vídeos para ti, Actuaciones en vivo",
+        defaultStyle = HomeShelfStyle.GRID_CARDS
+    ),
+    ALBUMS_EXPLORE(
+        key = "cat_albums_explore",
+        label = "Álbumes, tendencias y lanzamientos",
+        description = "Álbumes nuevos, Tendencias, Explorar, Recién descargadas",
+        defaultStyle = HomeShelfStyle.GRID_CARDS
+    )
+}
+
+fun classifyHomeShelfCategory(
+    title: String,
+    isList: Boolean,
+    isVideo: Boolean = false
+): HomeShelfCategory {
+    val l = title.trim().lowercase()
+    return when {
+        isVideo || l.contains("vídeo") || l.contains("video") || l.contains("en vivo") ||
+            l.contains("live") || l.contains("actuacion") || l.contains("presentacion") ->
+            HomeShelfCategory.VIDEOS
+        l.contains("volver a escuchar") || l.contains("listen again") ||
+            l.contains("favoritos") || l.contains("forgotten") || l.contains("favoritas descargadas") ->
+            HomeShelfCategory.LISTEN_AGAIN
+        l.contains("me gusta y sugerencias") || l.contains("selección rápida") ||
+            l.contains("seleccion rapida") || l.contains("quick picks") ||
+            l.contains("mezcla sin conexión") || l.contains("mezcla sin conexion") ->
+            HomeShelfCategory.QUICK_PICKS
+        l.contains("tendencia") || l.contains("lanzamiento") || l.contains("álbum") ||
+            l.contains("album") || l.contains("nuevo") || l.contains("explorar") ||
+            l.contains("chart") || l.contains("recién descargad") || l.contains("recien descargad") ->
+            HomeShelfCategory.ALBUMS_EXPLORE
+        l.contains("mix") || l.contains("radio") || l.contains("cover") ||
+            l.contains("remix") || l.contains("clásico") || l.contains("clasico") ||
+            l.contains("playlist") || l.contains("lista") || l.contains("ánimo") ||
+            l.contains("animo") || l.contains("mood") || l.contains("esencial") ->
+            HomeShelfCategory.MIXES
+        isList -> HomeShelfCategory.QUICK_PICKS
+        else -> HomeShelfCategory.MIXES
+    }
+}
+
 val DEFAULT_KNOWN_HOME_SHELVES: List<String> = listOf(
     "Volver a escuchar",
     "Favoritos olvidados",
@@ -554,9 +623,20 @@ object AppSettingsStore {
     fun normalizeShelfKey(title: String): String = title.trim().lowercase()
 
     fun resolveHomeShelfStyle(title: String, defaultIsList: Boolean): HomeShelfStyle {
-        val key = normalizeShelfKey(title)
-        _state.value.homeShelfStyles[key]?.let { return it }
-        return if (defaultIsList) HomeShelfStyle.LIST_4_ROWS else HomeShelfStyle.GRID_CARDS
+        val cat = classifyHomeShelfCategory(title, defaultIsList)
+        return resolveHomeCategoryStyle(cat)
+    }
+
+    fun resolveHomeCategoryStyle(category: HomeShelfCategory): HomeShelfStyle {
+        return _state.value.homeShelfStyles[category.key] ?: category.defaultStyle
+    }
+
+    fun setHomeCategoryStyle(category: HomeShelfCategory, style: HomeShelfStyle) {
+        update { s ->
+            val updated = s.homeShelfStyles.toMutableMap()
+            updated[category.key] = style
+            s.copy(homeShelfStyles = updated)
+        }
     }
 
     fun setHomeShelfStyle(title: String, style: HomeShelfStyle) {

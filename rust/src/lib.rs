@@ -671,6 +671,10 @@ impl YtMusicEngine {
         self.storage.get_play_history(limit)
     }
 
+    pub fn get_most_played_tracks(&self, limit: u32) -> Result<Vec<Track>, YtMusicError> {
+        self.storage.get_most_played_tracks(limit)
+    }
+
     pub fn clear_play_history(&self) -> Result<(), YtMusicError> {
         self.storage.clear_play_history()
     }

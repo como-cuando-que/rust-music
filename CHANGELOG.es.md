@@ -7,6 +7,16 @@ Todos los cambios notables de **Rust Music** se documentan en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/),
 y este proyecto sigue [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [0.5.1] - 2027-01-02
+
+### Corregido
+- **Crashes por recursión circular de `HazeState` (`Liquid Glass`):** añadido un **Portal Raíz de Modales** (`RootModalPortalState`) en `YtMusicRoot` junto con una guarda anti-recursión (`LocalActiveHazeSource`) para que los 9 diálogos `AdaptiveInTreeDialog` abiertos desde pantallas dentro de `NavHost` (*Renovar lista de descargas* dentro/fuera de la playlist y en *Ajustes*, *Novedades de esta versión*, *Fuente preferida fija*, *Límite personalizado* y *Crear / Eliminar playlists*) se proyecten fuera de `liquidGlassSource(mainHazeState)` con desenfoque real en vivo.
+- **Detección inmediata y persistente de «Inicio sin conexión»:** `NetworkMonitor.onLost` marca desconexión al instante (con revalidación diferida de 400 ms para transiciones Wi-Fi ↔ Datos) y `AppScreenCache.isConfirmedOffline` mantiene *Inicio* en modo sin conexión al volver desde la playlist *Descargas* hasta que regrese internet.
+
+### Cambiado
+- **Apartados de *Inicio sin conexión* sin listas repetidas:** oculta los 4 chips online sin uso mientras no hay red y organiza tus descargas en 4 secciones realmente distintas apoyadas en SQLite (*Selección rápida sin conexión* barajada al deslizar para actualizar, *Tus favoritas descargadas*, *Mixes por artista en tu dispositivo* y *Álbumes y recién descargadas*). Exportado `get_most_played_tracks` en `ytmusic_core`.
+- **Diseño de apartados en *Inicio* agrupado:** consolidada la lista larga de títulos dinámicos en *Ajustes → Interfaz y navegación* en **5 categorías fijas** (*Selección rápida y sugerencias*, *Volver a escuchar y favoritos*, *Mixes, radios y playlists*, *Vídeos musicales* y *Álbumes, tendencias y lanzamientos*).
+
 ## [0.5.0] - 2027-01-02
 
 ### Añadido
