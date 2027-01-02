@@ -135,7 +135,7 @@ object AppUpdater {
 
 ### Añadido
 - **Botón manual «Buscar actualizaciones ahora»:** añadido en *Ajustes → Acerca de* para forzar una comprobación directa contra GitHub sin esperar al siguiente intervalo automático.
-- **Intervalo de verificación configurable:** elige entre **Cada 12 h**, **Diario**, **Semanal**, **Mensual** o **Personalizado** (horas o días, de `1 h` a `30 días`) desde *Ajustes → Acerca de*."""
+- **Intervalo de verificación configurable:** elige entre **Cada 12 h**, **Diario**, **Semanal**, **Mensual** o **Personalizado** (horas o días, de `12 h` a `30 días`) desde *Ajustes → Acerca de*."""
 
     private const val LOCAL_CURRENT_NOTES_EN = """### Fixed
 - **Automatic updater `HTTP 304 Not Modified` bug:** fixed an issue where `304` was treated as "up to date" after in-memory state was cleared on process restart, hiding already published updates. The latest discovered release is now persisted locally (`hydrateFromCache`) so updates survive restarts cleanly.
@@ -143,7 +143,7 @@ object AppUpdater {
 
 ### Added
 - **Manual "Check for updates now" button:** added under *Settings → About* to force an immediate GitHub Releases check.
-- **Configurable auto-check interval:** choose between **Every 12 h**, **Daily**, **Weekly**, **Monthly**, or **Custom** (`1 h` to `30 days`) under *Settings → About*."""
+- **Configurable auto-check interval:** choose between **Every 12 h**, **Daily**, **Weekly**, **Monthly**, or **Custom** (`12 h` to `30 days`) under *Settings → About*."""
 
     private fun extractLocalizedMarkdown(
         rawMarkdown: String,

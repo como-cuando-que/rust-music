@@ -16,7 +16,7 @@ y este proyecto sigue [Versionado Semántico (SemVer)](https://semver.org/lang/e
 
 ### Añadido
 - **Botón manual «Buscar actualizaciones ahora»:** añadido en *Ajustes → Acerca de* para omitir el intervalo automático y consultar GitHub Releases al instante.
-- **Intervalo de verificación configurable:** conectado `UpdateCheckInterval` en *Ajustes → Acerca de* con **Cada 12 h**, **Diario**, **Semanal**, **Mensual** y **Personalizado** (`1 h` a `30 días` mediante `AdaptiveInTreeDialog` en el portal raíz).
+- **Intervalo de verificación configurable:** conectado `UpdateCheckInterval` en *Ajustes → Acerca de* con **Cada 12 h**, **Diario**, **Semanal**, **Mensual** y **Personalizado** (`12 h` a `30 días` mediante `AdaptiveInTreeDialog` en el portal raíz).
 
 ## [0.5.1] - 2027-01-02
 

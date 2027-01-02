@@ -82,7 +82,7 @@ Switch instantly between three distinct aesthetics from **Settings → Personali
   - **Full remote playlist management:** create, add tracks, remove tracks, and delete your own Google playlists with confirmation.
 
 ### 🔄 Built-in Automatic In-App Updater
-- Checks **GitHub Releases** automatically on a configurable schedule (**Every 12 h**, **Daily**, **Weekly**, **Monthly**, or **Custom** `1 h`–`30 days`) or **manually on demand** from *Settings → About*, using strict **SemVer** comparison (`v0.5.2 > v0.5.1`) and persisted **HTTP `ETag`** release caching (`304 Not Modified`).
+- Checks **GitHub Releases** automatically on a configurable schedule (**Every 12 h**, **Daily**, **Weekly**, **Monthly**, or **Custom** `12 h`–`30 days`) or **manually on demand** from *Settings → About*, using strict **SemVer** comparison (`v0.5.2 > v0.5.1`) and persisted **HTTP `ETag`** release caching (`304 Not Modified`).
 - Prompts automatically when a newer version is available with **Download** (live progress bar + in-place installer) or **Remind later** (24-hour snooze).
 
 ### 📥 Complete Offline Downloads & Smart Local Playlist

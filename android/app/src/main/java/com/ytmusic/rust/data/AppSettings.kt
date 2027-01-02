@@ -304,29 +304,29 @@ data class PlayerSettings(
 
     val effectiveUpdateCheckIntervalMs: Long
         get() = if (updateCheckInterval == UpdateCheckInterval.CUSTOM) {
-            updateCheckCustomHours.coerceIn(1, 720) * 3_600_000L
+            updateCheckCustomHours.coerceIn(12, 720) * 3_600_000L
         } else {
             updateCheckInterval.intervalMs
         }
 
     fun updateCheckIntervalDescription(): String = when (updateCheckInterval) {
         UpdateCheckInterval.EVERY_12_HOURS -> "cada 12 horas"
-        UpdateCheckInterval.DAILY -> "diariamente (cada 24 h)"
-        UpdateCheckInterval.WEEKLY -> "semanalmente (cada 7 días)"
-        UpdateCheckInterval.MONTHLY -> "mensualmente (cada 30 días)"
+        UpdateCheckInterval.DAILY -> "todos los días"
+        UpdateCheckInterval.WEEKLY -> "cada semana"
+        UpdateCheckInterval.MONTHLY -> "cada mes"
         UpdateCheckInterval.CUSTOM -> {
-            val h = updateCheckCustomHours.coerceIn(1, 720)
+            val h = updateCheckCustomHours.coerceIn(12, 720)
             if (h >= 24 && h % 24 == 0) {
                 val d = h / 24
-                if (d == 1) "cada 1 día (personalizado)" else "cada $d días (personalizado)"
+                if (d == 1) "cada 1 día" else "cada $d días"
             } else {
-                if (h == 1) "cada 1 hora (personalizado)" else "cada $h horas (personalizado)"
+                "cada $h horas"
             }
         }
     }
 
     fun customIntervalShortLabel(): String {
-        val h = updateCheckCustomHours.coerceIn(1, 720)
+        val h = updateCheckCustomHours.coerceIn(12, 720)
         return if (h >= 24 && h % 24 == 0) "${h / 24} d" else "$h h"
     }
 
@@ -537,7 +537,7 @@ object AppSettingsStore {
             updateSnoozedTag = sp.getString(KEY_UPDATE_SNOOZED_TAG, "") ?: "",
             updateLatestEtag = sp.getString(KEY_UPDATE_LATEST_ETAG, "") ?: "",
             updateCheckInterval = updateCheckInterval,
-            updateCheckCustomHours = sp.getInt(KEY_UPDATE_CHECK_CUSTOM_HOURS, 48).coerceIn(1, 720),
+            updateCheckCustomHours = sp.getInt(KEY_UPDATE_CHECK_CUSTOM_HOURS, 48).coerceIn(12, 720),
             cachedLatestReleaseJson = sp.getString(KEY_CACHED_LATEST_RELEASE_JSON, "") ?: "",
             downloadsEnabled = sp.getBoolean(KEY_DOWNLOADS_ENABLED, true),
             autoDownloadEnabled = sp.getBoolean(KEY_AUTO_DOWNLOAD_ENABLED, false),
@@ -596,7 +596,7 @@ object AppSettingsStore {
             putString(KEY_UPDATE_SNOOZED_TAG, next.updateSnoozedTag)
             putString(KEY_UPDATE_LATEST_ETAG, next.updateLatestEtag)
             putString(KEY_UPDATE_CHECK_INTERVAL, next.updateCheckInterval.name)
-            putInt(KEY_UPDATE_CHECK_CUSTOM_HOURS, next.updateCheckCustomHours.coerceIn(1, 720))
+            putInt(KEY_UPDATE_CHECK_CUSTOM_HOURS, next.updateCheckCustomHours.coerceIn(12, 720))
             putString(KEY_CACHED_LATEST_RELEASE_JSON, next.cachedLatestReleaseJson)
             putBoolean(KEY_DOWNLOADS_ENABLED, next.downloadsEnabled)
             putBoolean(KEY_AUTO_DOWNLOAD_ENABLED, next.autoDownloadEnabled)

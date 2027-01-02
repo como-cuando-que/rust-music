@@ -205,7 +205,7 @@ fun SettingsScreen(
             if (settings.updateCheckCustomHours >= 24 && settings.updateCheckCustomHours % 24 == 0) {
                 (settings.updateCheckCustomHours / 24).toString()
             } else {
-                settings.updateCheckCustomHours.coerceIn(1, 720).toString()
+                settings.updateCheckCustomHours.coerceIn(12, 720).toString()
             }
         )
     }
@@ -1812,7 +1812,7 @@ fun SettingsScreen(
                 }
 
                 Text(
-                    text = "Rust Music busca nuevas versiones automáticamente ${settings.updateCheckIntervalDescription()} usando caché ETag para no saturar GitHub y te avisa cuando hay una disponible.",
+                    text = "Busca nuevas versiones automáticamente ${settings.updateCheckIntervalDescription()} y te avisa cuando haya una disponible.",
                     color = YtTextSecondary,
                     fontSize = 12.sp,
                     lineHeight = 16.5.sp
@@ -1844,7 +1844,7 @@ fun SettingsScreen(
                             selected = isSelected,
                             onClick = {
                                 if (interval == UpdateCheckInterval.CUSTOM) {
-                                    val h = settings.updateCheckCustomHours.coerceIn(1, 720)
+                                    val h = settings.updateCheckCustomHours.coerceIn(12, 720)
                                     val useDays = h >= 24 && h % 24 == 0
                                     customIntervalInDays = useDays
                                     customIntervalInput = (if (useDays) h / 24 else h).toString()
@@ -2316,9 +2316,10 @@ fun SettingsScreen(
     }
 
     if (showCustomUpdateIntervalDialog) {
+        val minVal = if (customIntervalInDays) 1 else 12
         val maxVal = if (customIntervalInDays) 30 else 720
         val parsedVal = customIntervalInput.trim().toIntOrNull()
-        val isValid = parsedVal != null && parsedVal in 1..maxVal
+        val isValid = parsedVal != null && parsedVal in minVal..maxVal
         AdaptiveInTreeDialog(
             onDismissRequest = { showCustomUpdateIntervalDialog = false },
             title = "Intervalo personalizado",
@@ -2328,8 +2329,8 @@ fun SettingsScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = YtRed, contentColor = chipSelectedLabel),
                     shape = CircleShape,
                     onClick = {
-                        val safeVal = (parsedVal ?: 1).coerceIn(1, maxVal)
-                        val hours = (if (customIntervalInDays) safeVal * 24 else safeVal).coerceIn(1, 720)
+                        val safeVal = (parsedVal ?: minVal).coerceIn(minVal, maxVal)
+                        val hours = (if (customIntervalInDays) safeVal * 24 else safeVal).coerceIn(12, 720)
                         AppSettingsStore.update {
                             it.copy(
                                 updateCheckInterval = UpdateCheckInterval.CUSTOM,
@@ -2348,7 +2349,7 @@ fun SettingsScreen(
             }
         ) {
             Text(
-                "Elige cada cuánto comprobar nuevas versiones en GitHub Releases (mínimo 1 hora, máximo 30 días).",
+                "Elige cada cuánto buscar nuevas versiones (mínimo 12 horas, máximo 30 días).",
                 color = YtTextSecondary,
                 fontSize = 13.sp
             )
@@ -2359,7 +2360,7 @@ fun SettingsScreen(
                         if (customIntervalInDays) {
                             customIntervalInDays = false
                             val cur = customIntervalInput.toIntOrNull()
-                            if (cur != null) customIntervalInput = (cur * 24).coerceIn(1, 720).toString()
+                            if (cur != null) customIntervalInput = (cur * 24).coerceIn(12, 720).toString()
                         }
                     },
                     label = "Horas"
@@ -2382,7 +2383,7 @@ fun SettingsScreen(
                     customIntervalInput = next.filter { it.isDigit() }.take(3)
                 },
                 label = {
-                    Text(if (customIntervalInDays) "Cantidad (1 a 30 días)" else "Cantidad (1 a 720 horas)")
+                    Text(if (customIntervalInDays) "Cantidad (1 a 30 días)" else "Cantidad (12 a 720 horas)")
                 },
                 singleLine = true,
                 isError = customIntervalInput.isNotEmpty() && !isValid,

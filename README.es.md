@@ -82,7 +82,7 @@ Cambia al instante entre tres estilos desde **Ajustes → Personalización y apa
   - **Gestión completa de playlists de Google:** crear, añadir canciones, quitar canciones y eliminar playlists propias con confirmación.
 
 ### 🔄 Actualizador automático integrado desde la app
-- Comprueba **GitHub Releases** automáticamente según el intervalo que elijas (**Cada 12 h**, **Diario**, **Semanal**, **Mensual** o **Personalizado** de `1 h` a `30 días`) o **manualmente** desde *Ajustes → Acerca de*, con comparación **SemVer** (`v0.5.2 > v0.5.1`) y caché persistida **HTTP `ETag`** (`304 Not Modified`).
+- Comprueba **GitHub Releases** automáticamente según el intervalo que elijas (**Cada 12 h**, **Diario**, **Semanal**, **Mensual** o **Personalizado** de `12 h` a `30 días`) o **manualmente** desde *Ajustes → Acerca de*, con comparación **SemVer** (`v0.5.2 > v0.5.1`) y caché persistida **HTTP `ETag`** (`304 Not Modified`).
 - Muestra un aviso cuando hay una nueva versión con opciones **Descargar** (barra de progreso en vivo e instalador integrado) o **Recordar más tarde** (24 h).
 
 ### 📥 Descargas offline completas y playlist local inteligente

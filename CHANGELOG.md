@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Manual "Check for updates now" button:** Added under *Settings → About* (`Buscar actualizaciones ahora`) to bypass the cooldown interval and force a fresh check against GitHub Releases.
-- **Configurable auto-check interval:** Wired `UpdateCheckInterval` in *Settings → About* with **Every 12 h**, **Daily**, **Weekly**, **Monthly**, and **Custom** (`1 h` to `30 days` via a portal-backed `AdaptiveInTreeDialog`).
+- **Configurable auto-check interval:** Wired `UpdateCheckInterval` in *Settings → About* with **Every 12 h**, **Daily**, **Weekly**, **Monthly**, and **Custom** (`12 h` to `30 days` via a portal-backed `AdaptiveInTreeDialog`).
 
 ## [0.5.1] - 2027-01-02
 
