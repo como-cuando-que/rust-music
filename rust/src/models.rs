@@ -222,6 +222,8 @@ pub struct DownloadedTrack {
     pub bitrate: u64,
     pub file_size_bytes: u64,
     pub downloaded_at: i64,
+    pub animated_cover_path: Option<String>,
+    pub has_lyrics: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]

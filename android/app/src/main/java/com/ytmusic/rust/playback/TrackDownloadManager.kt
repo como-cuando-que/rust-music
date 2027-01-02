@@ -6,6 +6,7 @@ import android.net.NetworkCapabilities
 import android.util.Log
 import com.ytmusic.rust.data.AppSettingsStore
 import com.ytmusic.rust.data.AutoDownloadRegenerateInterval
+import com.ytmusic.rust.data.CoverStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -98,6 +99,9 @@ object TrackDownloadManager {
     private fun coversDir(context: Context): File =
         File(context.filesDir, "downloads/covers").apply { mkdirs() }
 
+    private fun animatedDir(context: Context): File =
+        File(context.filesDir, "downloads/animated").apply { mkdirs() }
+
     private fun safeFileKey(videoId: String): String =
         videoId.replace(Regex("[^A-Za-z0-9_-]"), "_")
 
@@ -137,6 +141,19 @@ object TrackDownloadManager {
         val path = rec.coverPath ?: return null
         val file = File(path)
         return if (file.exists() && file.length() > 0L) file else null
+    }
+
+    fun getCompletedAnimatedCoverFile(videoId: String): File? {
+        val rec = _downloads.value[videoId] ?: return null
+        val path = rec.animatedCoverPath ?: return null
+        val file = File(path)
+        return if (file.exists() && file.length() > 0L) file else null
+    }
+
+    fun onNetworkRestored() {
+        checkScheduledRegeneration()
+        resumePendingDownloads()
+        syncAutoDownloadsIfNeeded()
     }
 
     private fun computeAndPublishStats(map: Map<String, DownloadedTrack>) {
@@ -325,11 +342,26 @@ object TrackDownloadManager {
 
         _autoSyncMessage.value = "Buscando $deficit canciones para la playlist automática…"
         val candidates = runCatching {
-            engine.collectAutoDownloadCandidates(deficit.toUInt(), extraExcludeIds)
+            engine.collectAutoDownloadCandidates(
+                deficit.toUInt(),
+                settings.autoDownloadIncludeRecommendations,
+                extraExcludeIds
+            )
         }.getOrDefault(emptyList())
 
         if (candidates.isEmpty()) {
-            _autoSyncMessage.value = "No se encontraron suficientes canciones nuevas"
+            _autoSyncMessage.value = if (!settings.autoDownloadIncludeRecommendations) {
+                val curTotal = _downloads.value.count { it.value.status != DownloadStatus.FAILED }
+                if (curTotal in 1 until limit) {
+                    "$curTotal canciones de tus Me gusta y más reproducidas (activa recomendaciones para llegar a $limit)"
+                } else if (curTotal == 0) {
+                    "Sin Me gusta ni historial aún (activa «Combinar con recomendaciones»)"
+                } else {
+                    null
+                }
+            } else {
+                "No se encontraron suficientes canciones nuevas"
+            }
             return
         }
 
@@ -433,11 +465,16 @@ object TrackDownloadManager {
         record?.coverPath?.let { path ->
             runCatching { File(path).delete() }
         }
+        record?.animatedCoverPath?.let { path ->
+            runCatching { File(path).delete() }
+        }
         appContext?.let { ctx ->
             val key = safeFileKey(videoId)
             runCatching { File(audioDir(ctx), "$key.audio").delete() }
             runCatching { File(audioDir(ctx), "$key.audio.part").delete() }
             runCatching { File(coversDir(ctx), "$key.jpg").delete() }
+            runCatching { File(animatedDir(ctx), "$key.mp4").delete() }
+            runCatching { File(animatedDir(ctx), "$key.mp4.part").delete() }
         }
     }
 
@@ -593,6 +630,88 @@ object TrackDownloadManager {
                 return
             }
 
+            // Step C: Download & persist synced/karaoke lyrics offline (best-effort)
+            val settingsNow = AppSettingsStore.current
+            val hasLyrics = runCatching {
+                engine.prefetchAndSaveOfflineLyrics(
+                    vid,
+                    track.title,
+                    track.artistDisplay,
+                    track.durationMs,
+                    settingsNow.toLyricsQueryOptions()
+                )
+            }.getOrDefault(false)
+
+            // Step D: Download animated album cover MP4 offline when enabled (15 MB cap)
+            var savedAnimatedPath: String? = null
+            val allowAnimatedDownload = settingsNow.animatedCoversEnabled &&
+                (!settingsNow.animatedCoversWifiOnly || isWifiConnected(ctx))
+            if (allowAnimatedDownload) {
+                val animFile = File(animatedDir(ctx), "$key.mp4")
+                val animPart = File(animatedDir(ctx), "$key.mp4.part")
+                runCatching {
+                    val artwork = engine.getAnimatedArtwork(
+                        track.title,
+                        track.artistDisplay,
+                        track.albumTitle
+                    )
+                    val m3u8Url = if (settingsNow.coverStyle == CoverStyle.APPLE_FULL_BLEED) {
+                        artwork?.tallVideoUrl ?: artwork?.squareVideoUrl
+                    } else {
+                        artwork?.squareVideoUrl ?: artwork?.tallVideoUrl
+                    }
+                    if (!m3u8Url.isNullOrBlank()) {
+                        val mp4Url = engine.resolveAnimatedArtworkMp4Url(m3u8Url)
+                        if (!mp4Url.isNullOrBlank()) {
+                            val mp4Req = Request.Builder().url(mp4Url).build()
+                            httpClient.newCall(mp4Req).execute().use { resp ->
+                                if (resp.isSuccessful) {
+                                    val len = resp.body?.contentLength() ?: -1L
+                                    if (len <= 15L * 1024L * 1024L) {
+                                        var written = 0L
+                                        val buf = ByteArray(16 * 1024)
+                                        var overflow = false
+                                        resp.body?.byteStream()?.use { input ->
+                                            FileOutputStream(animPart).use { output ->
+                                                while (true) {
+                                                    val r = input.read(buf)
+                                                    if (r <= 0) break
+                                                    written += r
+                                                    if (written > 15L * 1024L * 1024L) {
+                                                        overflow = true
+                                                        break
+                                                    }
+                                                    output.write(buf, 0, r)
+                                                }
+                                            }
+                                        }
+                                        if (!overflow && animPart.exists() && animPart.length() > 0L) {
+                                            if (animFile.exists()) animFile.delete()
+                                            if (!animPart.renameTo(animFile)) {
+                                                animPart.copyTo(animFile, overwrite = true)
+                                                animPart.delete()
+                                            }
+                                            savedAnimatedPath = animFile.absolutePath
+                                        } else {
+                                            animPart.delete()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }.onFailure {
+                    runCatching { animPart.delete() }
+                }
+            }
+
+            if (!_downloads.value.containsKey(vid)) {
+                runCatching { finalFile.delete() }
+                runCatching { coverFile.delete() }
+                savedAnimatedPath?.let { runCatching { File(it).delete() } }
+                return
+            }
+
             val sizeBytes = finalFile.length()
             engine.updateDownloadStatus(
                 vid,
@@ -603,6 +722,9 @@ object TrackDownloadManager {
                 info.bitrate,
                 sizeBytes.toULong()
             )
+            runCatching {
+                engine.updateDownloadExtras(vid, savedAnimatedPath, hasLyrics)
+            }
             val updated = _downloads.value[vid]?.copy(
                 status = DownloadStatus.COMPLETED,
                 filePath = finalFile.absolutePath,
@@ -610,12 +732,17 @@ object TrackDownloadManager {
                 mimeType = info.mimeType,
                 bitrate = info.bitrate,
                 fileSizeBytes = sizeBytes.toULong(),
-                downloadedAt = System.currentTimeMillis()
+                downloadedAt = System.currentTimeMillis(),
+                animatedCoverPath = savedAnimatedPath ?: _downloads.value[vid]?.animatedCoverPath,
+                hasLyrics = hasLyrics || (_downloads.value[vid]?.hasLyrics == true)
             )
             if (updated != null) {
                 updateLocalEntry(updated)
             }
-            Log.d(TAG, "Downloaded $vid (${sizeBytes / 1024} KB, ${info.clientUsed})")
+            Log.d(
+                TAG,
+                "Downloaded $vid (${sizeBytes / 1024} KB, lyrics=$hasLyrics, anim=${savedAnimatedPath != null}, ${info.clientUsed})"
+            )
         } catch (e: kotlinx.coroutines.CancellationException) {
             runCatching { partFile.delete() }
             throw e

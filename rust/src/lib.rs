@@ -3,7 +3,7 @@ pub mod models;
 pub mod queue;
 pub mod storage;
 
-use crate::innertube::artwork::fetch_animated_artwork;
+use crate::innertube::artwork::{fetch_animated_artwork, resolve_animated_artwork_mp4_url};
 use crate::innertube::auth::AuthSession;
 use crate::innertube::lyrics::{
     fetch_lyrics, fetch_lyrics_with_options, probe_all_lyrics_providers,
@@ -28,6 +28,7 @@ use crate::models::{
 use crate::queue::QueueManager;
 use crate::storage::Storage;
 use parking_lot::RwLock;
+use rand::seq::SliceRandom;
 use rand::Rng;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -145,6 +146,35 @@ impl YtMusicEngine {
                 avatar_url: None,
             }
         }
+    }
+
+    pub fn refresh_account_info(&self) -> Result<AccountInfo, YtMusicError> {
+        let Some(existing) = self.client.get_auth() else {
+            return Ok(AccountInfo {
+                signed_in: false,
+                name: None,
+                handle: None,
+                avatar_url: None,
+            });
+        };
+        let json = self
+            .rt
+            .block_on(async { self.client.fetch_account_menu().await })?;
+        let parsed = parse_account_info(&json);
+        let updated = AuthSession {
+            account_name: parsed.name.clone().or(existing.account_name),
+            account_handle: parsed.handle.clone().or(existing.account_handle),
+            account_avatar: parsed.avatar_url.clone().or(existing.account_avatar),
+            ..existing
+        };
+        self.storage.save_auth_session(&updated)?;
+        self.client.set_auth(Some(updated.clone()));
+        Ok(AccountInfo {
+            signed_in: true,
+            name: updated.account_name,
+            handle: updated.account_handle,
+            avatar_url: updated.account_avatar,
+        })
     }
 
     pub fn get_remote_playlists(&self) -> Result<Vec<BrowseCard>, YtMusicError> {
@@ -284,6 +314,12 @@ impl YtMusicEngine {
         artist: String,
         duration_ms: Option<u64>,
     ) -> Result<LyricsResult, YtMusicError> {
+        if let Some(manual) = self.lyrics_cache.get_manual(&video_id) {
+            return Ok(manual);
+        }
+        if let Ok(Some(offline)) = self.storage.get_offline_lyrics(&video_id) {
+            return Ok(offline);
+        }
         self.rt.block_on(fetch_lyrics(
             &self.client,
             &self.lyrics_cache,
@@ -302,7 +338,16 @@ impl YtMusicEngine {
         duration_ms: Option<u64>,
         options: LyricsQueryOptions,
     ) -> Result<LyricsResult, YtMusicError> {
-        self.rt.block_on(fetch_lyrics_with_options(
+        if let Some(manual) = self.lyrics_cache.get_manual(&video_id) {
+            return Ok(manual);
+        }
+        let is_single_override = options.enabled_providers.len() == 1;
+        if !is_single_override {
+            if let Ok(Some(offline)) = self.storage.get_offline_lyrics(&video_id) {
+                return Ok(offline);
+            }
+        }
+        let res = self.rt.block_on(fetch_lyrics_with_options(
             &self.client,
             &self.lyrics_cache,
             &video_id,
@@ -310,7 +355,44 @@ impl YtMusicEngine {
             &artist,
             duration_ms,
             &options,
-        ))
+        ));
+        if res.is_err() {
+            if let Ok(Some(offline)) = self.storage.get_offline_lyrics(&video_id) {
+                return Ok(offline);
+            }
+        }
+        res
+    }
+
+    pub fn prefetch_and_save_offline_lyrics(
+        &self,
+        video_id: String,
+        title: String,
+        artist: String,
+        duration_ms: Option<u64>,
+        options: LyricsQueryOptions,
+    ) -> bool {
+        if let Ok(Some(_)) = self.storage.get_offline_lyrics(&video_id) {
+            let _ = self.storage.update_download_extras(&video_id, None, true);
+            return true;
+        }
+        let fetched = self.rt.block_on(fetch_lyrics_with_options(
+            &self.client,
+            &self.lyrics_cache,
+            &video_id,
+            &title,
+            &artist,
+            duration_ms,
+            &options,
+        ));
+        if let Ok(result) = fetched {
+            if !result.lines.is_empty() && self.storage.save_offline_lyrics(&video_id, &result).is_ok()
+            {
+                let _ = self.storage.update_download_extras(&video_id, None, true);
+                return true;
+            }
+        }
+        false
     }
 
     pub fn clear_lyrics_cache(&self) {
@@ -358,6 +440,10 @@ impl YtMusicEngine {
     }
 
     pub fn set_manual_lyrics(&self, video_id: String, result: LyricsResult) {
+        if matches!(self.storage.get_downloaded_track(&video_id), Ok(Some(_))) {
+            let _ = self.storage.save_offline_lyrics(&video_id, &result);
+            let _ = self.storage.update_download_extras(&video_id, None, true);
+        }
         self.lyrics_cache.put_manual(&video_id, result);
     }
 
@@ -673,6 +759,16 @@ impl YtMusicEngine {
         )
     }
 
+    pub fn update_download_extras(
+        &self,
+        video_id: String,
+        animated_cover_path: Option<String>,
+        has_lyrics: bool,
+    ) -> Result<(), YtMusicError> {
+        self.storage
+            .update_download_extras(&video_id, animated_cover_path.as_deref(), has_lyrics)
+    }
+
     pub fn remove_downloaded_track(
         &self,
         video_id: String,
@@ -698,6 +794,7 @@ impl YtMusicEngine {
     pub fn collect_auto_download_candidates(
         &self,
         count: u32,
+        include_recommendations: bool,
         exclude_ids: Vec<String>,
     ) -> Result<Vec<Track>, YtMusicError> {
         let target = count as usize;
@@ -714,8 +811,93 @@ impl YtMusicEngine {
             }
         }
 
-        let mut picked: Vec<Track> = Vec::with_capacity(target);
+        // 1. Gather user's Likes and Most Played / History pools
+        let mut likes_pool: Vec<Track> = self.storage.get_liked_tracks().unwrap_or_default();
+        let mut most_played_pool: Vec<Track> = self
+            .storage
+            .get_most_played_tracks(200)
+            .unwrap_or_default();
+
+        if self.client.is_signed_in() {
+            if let Ok(rem_likes) = self.get_remote_liked_tracks() {
+                likes_pool.extend(rem_likes);
+            }
+            if let Ok(rem_hist) = self.get_remote_history() {
+                most_played_pool.extend(rem_hist);
+            }
+        }
+
+        // Dedupe each pool preserving priority, then lightly shuffle inside top/rest buckets
+        let dedupe_pool = |raw: Vec<Track>| -> Vec<Track> {
+            let mut seen = std::collections::HashSet::new();
+            let mut out = Vec::new();
+            for tr in raw {
+                if !tr.video_id.trim().is_empty() && seen.insert(tr.video_id.clone()) {
+                    out.push(tr);
+                }
+            }
+            out
+        };
+        let mut likes_unique = dedupe_pool(likes_pool);
+        let mut played_unique = dedupe_pool(most_played_pool);
+
+        let mut rng = rand::thread_rng();
+        let likes_split = likes_unique.len().min(30);
+        likes_unique[..likes_split].shuffle(&mut rng);
+        if likes_unique.len() > likes_split {
+            likes_unique[likes_split..].shuffle(&mut rng);
+        }
+        let played_split = played_unique.len().min(30);
+        played_unique[..played_split].shuffle(&mut rng);
+        if played_unique.len() > played_split {
+            played_unique[played_split..].shuffle(&mut rng);
+        }
+
+        // Interleave Likes + Most Played evenly into user_pool
+        let mut user_seen = std::collections::HashSet::new();
+        let mut user_pool: Vec<Track> = Vec::new();
         let mut seed_ids: Vec<String> = Vec::new();
+        let max_len = likes_unique.len().max(played_unique.len());
+        for i in 0..max_len {
+            if let Some(tr) = likes_unique.get(i) {
+                if !excluded.contains(&tr.video_id) && user_seen.insert(tr.video_id.clone()) {
+                    if seed_ids.len() < 24 {
+                        seed_ids.push(tr.video_id.clone());
+                    }
+                    user_pool.push(tr.clone());
+                }
+            }
+            if let Some(tr) = played_unique.get(i) {
+                if !excluded.contains(&tr.video_id) && user_seen.insert(tr.video_id.clone()) {
+                    if seed_ids.len() < 24 && !seed_ids.contains(&tr.video_id) {
+                        seed_ids.push(tr.video_id.clone());
+                    }
+                    user_pool.push(tr.clone());
+                }
+            }
+        }
+
+        if !include_recommendations {
+            return Ok(user_pool.into_iter().take(target).collect());
+        }
+
+        // When recommendations are enabled, reserve ~65% for Likes/Most Played and ~35% for discovery
+        let user_quota = if user_pool.is_empty() {
+            0
+        } else {
+            ((target * 65) / 100).max(1).min(user_pool.len())
+        };
+        let mut picked: Vec<Track> = Vec::with_capacity(target);
+        let mut leftover_user: Vec<Track> = Vec::new();
+        for (idx, tr) in user_pool.into_iter().enumerate() {
+            if idx < user_quota {
+                excluded.insert(tr.video_id.clone());
+                picked.push(tr);
+            } else {
+                leftover_user.push(tr);
+            }
+        }
+
         let push_track =
             |tr: Track, out: &mut Vec<Track>, excl: &mut std::collections::HashSet<String>, seeds: &mut Vec<String>| {
                 if out.len() >= target || tr.video_id.trim().is_empty() {
@@ -729,37 +911,31 @@ impl YtMusicEngine {
                 }
             };
 
-        // 1. Local likes & local play history (instant)
-        if let Ok(likes) = self.storage.get_liked_tracks() {
-            for tr in likes {
-                push_track(tr, &mut picked, &mut excluded, &mut seed_ids);
+        // 2. Personalized radio queues seeded from user's Likes & Most Played
+        let mut used_seeds: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seed_cursor = 0usize;
+        let mut radio_hops = 0usize;
+        while picked.len() < target && seed_cursor < seed_ids.len() && radio_hops < 10 {
+            let seed = seed_ids[seed_cursor].clone();
+            seed_cursor += 1;
+            if !used_seeds.insert(seed.clone()) {
+                continue;
             }
-        }
-        if picked.len() < target {
-            if let Ok(hist) = self.storage.get_play_history(100) {
-                for tr in hist {
+            radio_hops += 1;
+            if let Ok(radio) = self.get_radio_queue(seed) {
+                for tr in radio {
+                    if seed_ids.len() < 48 && !used_seeds.contains(&tr.video_id) {
+                        seed_ids.push(tr.video_id.clone());
+                    }
                     push_track(tr, &mut picked, &mut excluded, &mut seed_ids);
-                }
-            }
-        }
-
-        // 2. Remote Google likes & history if signed in
-        if self.client.is_signed_in() && picked.len() < target {
-            if let Ok(rem_likes) = self.get_remote_liked_tracks() {
-                for tr in rem_likes {
-                    push_track(tr, &mut picked, &mut excluded, &mut seed_ids);
-                }
-            }
-            if picked.len() < target {
-                if let Ok(rem_hist) = self.get_remote_history() {
-                    for tr in rem_hist {
-                        push_track(tr, &mut picked, &mut excluded, &mut seed_ids);
+                    if picked.len() >= target {
+                        break;
                     }
                 }
             }
         }
 
-        // 3. Home & Explore shelves (also yields fresh radio seeds)
+        // 3. Home & Explore shelves
         if picked.len() < target {
             if let Ok(home) = self.get_home() {
                 let mut cont = home.continuation;
@@ -816,6 +992,18 @@ impl YtMusicEngine {
             }
         }
 
+        // 4. Fill remaining with leftover user Likes/Most Played before Explore
+        if picked.len() < target {
+            for tr in leftover_user {
+                if picked.len() >= target {
+                    break;
+                }
+                if excluded.insert(tr.video_id.clone()) {
+                    picked.push(tr);
+                }
+            }
+        }
+
         if picked.len() < target {
             if let Ok(explore) = self.get_explore() {
                 for shelf in explore.shelves {
@@ -859,11 +1047,8 @@ impl YtMusicEngine {
             }
         }
 
-        // 4. Iterative radio expansion until target is filled (handles 100-500+ limits)
-        let mut used_seeds: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut seed_cursor = 0usize;
-        let mut radio_hops = 0usize;
-        while picked.len() < target && seed_cursor < seed_ids.len() && radio_hops < 16 {
+        // 5. Additional radio expansion if target is large (100-500+)
+        while picked.len() < target && seed_cursor < seed_ids.len() && radio_hops < 20 {
             let seed = seed_ids[seed_cursor].clone();
             seed_cursor += 1;
             if !used_seeds.insert(seed.clone()) {
@@ -901,6 +1086,11 @@ impl YtMusicEngine {
             &artist,
             album_title.as_deref(),
         ))
+    }
+
+    pub fn resolve_animated_artwork_mp4_url(&self, m3u8_url: String) -> Option<String> {
+        self.rt
+            .block_on(resolve_animated_artwork_mp4_url(&self.client, &m3u8_url))
     }
 }
 
@@ -1060,5 +1250,41 @@ mod tests {
             mid_chunk.len()
         );
         assert_eq!(mid_chunk.len(), 524_288);
+    }
+
+    #[test]
+    fn test_auto_download_candidates_likes_and_most_played_only() {
+        let engine = YtMusicEngine::new(":memory:".into(), "es".into(), "US".into()).unwrap();
+        let mk = |id: &str| Track {
+            video_id: id.to_string(),
+            title: format!("Track {id}"),
+            artists: vec![],
+            artist_display: "Artist".to_string(),
+            album_title: None,
+            album_browse_id: None,
+            duration_text: Some("3:00".to_string()),
+            duration_ms: Some(180_000),
+            thumbnail_url: None,
+            is_explicit: false,
+        };
+
+        engine.toggle_like(mk("like_1")).unwrap();
+        engine.toggle_like(mk("like_2")).unwrap();
+        engine.record_play(mk("play_1")).unwrap();
+        engine.record_play(mk("play_1")).unwrap();
+        engine.record_play(mk("play_2")).unwrap();
+        engine.record_play(mk("excluded_id")).unwrap();
+
+        let candidates = engine
+            .collect_auto_download_candidates(50, false, vec!["excluded_id".to_string()])
+            .unwrap();
+        let ids: std::collections::HashSet<String> =
+            candidates.into_iter().map(|t| t.video_id).collect();
+        assert_eq!(ids.len(), 4);
+        assert!(ids.contains("like_1"));
+        assert!(ids.contains("like_2"));
+        assert!(ids.contains("play_1"));
+        assert!(ids.contains("play_2"));
+        assert!(!ids.contains("excluded_id"));
     }
 }

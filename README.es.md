@@ -81,16 +81,15 @@ Cambia al instante entre tres estilos desde **Ajustes → Personalización y apa
   - **Historial en tiempo real** (local + remoto `FEmusic_history` mediante pings `playback` / `watchtime`), mostrando lo recién escuchado siempre de **#1**.
   - **Gestión completa de playlists de Google:** crear, añadir canciones, quitar canciones y eliminar playlists propias con confirmación.
 
-### 🔄 Actualizador integrado desde la app
-- Consulta **GitHub Releases** usando comparación **SemVer** (`v0.1.1 > v0.1.0`).
-- Frecuencia de comprobación automática configurable: **Diaria**, **Semanal**, **Mensual** o **Solo manual** (*Ajustes → Acerca de*).
-- Descarga el APK con barra de progreso, guía el permiso de *"Permitir desde esta fuente"* si hace falta y lanza el instalador encima de la versión actual (conservando tu sesión y ajustes).
+### 🔄 Actualizador automático integrado desde la app
+- Comprueba **GitHub Releases** automáticamente cada **12 horas** con comparación **SemVer** (`v0.5.0 > v0.4.0`) y caché condicional **HTTP `ETag`** (`304 Not Modified`) para no saturar la API.
+- Muestra un aviso cuando hay una nueva versión con opciones **Descargar** (barra de progreso en vivo e instalador integrado) o **Recordar más tarde** (24 h).
 
-### 📥 Descargas sin conexión y playlist local inteligente
-- **Descargas manuales habilitadas por defecto** en canciones, álbumes y playlists, guardadas fuera de la caché LRU (`filesDir/downloads/`) para reproducción real sin internet con insignia `OFFLINE`.
-- **Descarga automática opcional** en una playlist **exclusiva y 100% local («Descargas»)** que nunca se sube a Google, con límite mínimo configurable desde **50 canciones hacia arriba** (`50`–`500` o personalizado `≥ 50`).
-- **Cupo inteligente:** toda descarga manual se suma automáticamente a esa lista (promoviendo pistas `AUTO` a `Propia`); al ampliar el límite solo se descargan las restantes para completar la meta (`max(0, límite - total)`).
-- **Regeneración flexible:** borra y genera una lista nueva bajo demanda o programada (*Nunca / Semanal / Cada 15 días / Mensual*), eligiendo si **conservar tus descargas propias** o **borrar toda la lista**.
+### 📥 Descargas offline completas y playlist local inteligente
+- **Paquete completo sin conexión:** guarda audio, carátula HD, **letras sincronizadas/karaoke** (`offline_lyrics` en SQLite) y **carátulas animadas** (`.mp4` AVC SDR directo) fuera de la caché LRU (`filesDir/downloads/`) para reproducción real sin internet con insignia `OFFLINE`.
+- **Inicio sin conexión automático:** al perder internet, *Inicio* muestra un indicador **Sin conexión** y presenta tus canciones descargadas en el mismo formato de estanterías (*Lista de 4* / *Cuadros*), actualizándose solo al reconectar.
+- **Playlist local exclusiva fijada arriba:** las descargas automáticas se gestionan en una playlist **100% local («Descargas»)**, fijada al inicio de *Biblioteca → Playlists* y con límite mínimo configurable desde **50 canciones hacia arriba** (`50`–`500` o personalizado `≥ 50`).
+- **Selección por gustos y renovación diaria:** usa tus **Me gusta** y **canciones más reproducidas**, con opción **«Combinar con recomendaciones»** (desactivada por defecto) y regeneración (*Nunca / Diaria / Semanal / Cada 15 días / Mensual*) eligiendo si **conservar tus descargas propias** o **borrar toda la lista**.
 
 ---
 
@@ -104,7 +103,7 @@ Cambia al instante entre tres estilos desde **Ajustes → Personalización y apa
 
 1. Descarga el último archivo `RustMusic-vX.Y.Z.apk` desde [**Releases**](https://github.com/como-cuando-que/rust-music/releases/latest).
 2. Instálalo en cualquier dispositivo **Android 8.0+** (`arm64-v8a`, `armeabi-v7a` o `x86_64` — APK universal).
-3. Para futuras actualizaciones, solo abre **Ajustes → Acerca de → Buscar actualizaciones** dentro de la app (o deja activa la comprobación automática).
+3. Las futuras actualizaciones se detectan automáticamente cada 12 horas (con aviso para **Descargar** o **Recordar más tarde** dentro de la app).
 
 ---
 

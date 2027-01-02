@@ -1,7 +1,7 @@
 use crate::innertube::auth::AuthSession;
 use crate::models::{
     AnimatedArtwork, ArtistRef, DownloadOrigin, DownloadStatus, DownloadedTrack, LocalPlaylist,
-    PlaylistDetail, Track, YtMusicError,
+    LyricsResult, PlaylistDetail, Track, YtMusicError,
 };
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -151,6 +151,8 @@ fn row_to_downloaded_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Download
     let bitrate: i64 = row.get(16)?;
     let file_size_bytes: i64 = row.get(17)?;
     let downloaded_at: i64 = row.get(18)?;
+    let animated_cover_path: Option<String> = row.get(19)?;
+    let has_lyrics_int: i64 = row.get(20)?;
 
     Ok(DownloadedTrack {
         track,
@@ -162,6 +164,8 @@ fn row_to_downloaded_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Download
         bitrate: bitrate.max(0) as u64,
         file_size_bytes: file_size_bytes.max(0) as u64,
         downloaded_at,
+        animated_cover_path,
+        has_lyrics: has_lyrics_int != 0,
     })
 }
 
@@ -347,7 +351,15 @@ impl Storage {
                 mime_type TEXT,
                 bitrate INTEGER NOT NULL DEFAULT 0,
                 file_size_bytes INTEGER NOT NULL DEFAULT 0,
-                downloaded_at INTEGER NOT NULL
+                downloaded_at INTEGER NOT NULL,
+                animated_cover_path TEXT,
+                has_lyrics INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS offline_lyrics (
+                video_id TEXT PRIMARY KEY,
+                lyrics_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS animated_artwork_cache (
@@ -383,6 +395,8 @@ impl Storage {
             ensure_column(&conn, tbl, "is_explicit", "INTEGER NOT NULL DEFAULT 0")?;
         }
         ensure_column(&conn, "local_playlists", "system_kind", "TEXT")?;
+        ensure_column(&conn, "downloaded_tracks", "animated_cover_path", "TEXT")?;
+        ensure_column(&conn, "downloaded_tracks", "has_lyrics", "INTEGER NOT NULL DEFAULT 0")?;
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -561,6 +575,24 @@ impl Storage {
         rows.collect::<Result<Vec<_>, _>>().map_err(map_err)
     }
 
+    pub fn get_most_played_tracks(&self, limit: u32) -> Result<Vec<Track>, YtMusicError> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT video_id, title, artist_display, artist_browse_id,
+                        album_title, album_browse_id, duration_text, duration_ms,
+                        thumbnail_url, artists_json, is_explicit
+                 FROM play_history
+                 ORDER BY play_count DESC, played_at DESC
+                 LIMIT ?1",
+            )
+            .map_err(map_err)?;
+        let rows = stmt
+            .query_map(params![limit.max(1) as i64], row_to_track)
+            .map_err(map_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(map_err)
+    }
+
     pub fn clear_play_history(&self) -> Result<(), YtMusicError> {
         let conn = self.conn.lock();
         conn.execute("DELETE FROM play_history", []).map_err(map_err)?;
@@ -707,6 +739,11 @@ impl Storage {
                 params![video_id],
             )
             .map_err(map_err)?;
+            conn.execute(
+                "DELETE FROM offline_lyrics WHERE video_id = ?1",
+                params![video_id],
+            )
+            .map_err(map_err)?;
         }
         Ok(())
     }
@@ -772,7 +809,8 @@ impl Storage {
                         album_title, album_browse_id, duration_text, duration_ms,
                         thumbnail_url, artists_json, is_explicit,
                         origin, status, file_path, cover_path, mime_type,
-                        bitrate, file_size_bytes, downloaded_at
+                        bitrate, file_size_bytes, downloaded_at,
+                        animated_cover_path, has_lyrics
                  FROM downloaded_tracks WHERE video_id = ?1",
                 params![track.video_id],
                 row_to_downloaded_track,
@@ -816,8 +854,9 @@ impl Storage {
                 video_id, title, artist_display, artist_browse_id, artists_json,
                 album_title, album_browse_id, duration_text, duration_ms,
                 thumbnail_url, is_explicit, origin, status,
-                file_path, cover_path, mime_type, bitrate, file_size_bytes, downloaded_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'QUEUED', NULL, NULL, NULL, 0, 0, ?13)",
+                file_path, cover_path, mime_type, bitrate, file_size_bytes, downloaded_at,
+                animated_cover_path, has_lyrics
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'QUEUED', NULL, NULL, NULL, 0, 0, ?13, NULL, 0)",
             params![
                 track.video_id,
                 track.title,
@@ -847,6 +886,8 @@ impl Storage {
             bitrate: 0,
             file_size_bytes: 0,
             downloaded_at: ts,
+            animated_cover_path: None,
+            has_lyrics: false,
         })
     }
 
@@ -888,6 +929,71 @@ impl Storage {
         Ok(())
     }
 
+    pub fn update_download_extras(
+        &self,
+        video_id: &str,
+        animated_cover_path: Option<&str>,
+        has_lyrics: bool,
+    ) -> Result<(), YtMusicError> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "UPDATE downloaded_tracks SET
+                animated_cover_path = COALESCE(?1, animated_cover_path),
+                has_lyrics = MAX(has_lyrics, ?2)
+             WHERE video_id = ?3",
+            params![
+                animated_cover_path,
+                if has_lyrics { 1i64 } else { 0i64 },
+                video_id,
+            ],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    pub fn save_offline_lyrics(
+        &self,
+        video_id: &str,
+        lyrics: &LyricsResult,
+    ) -> Result<(), YtMusicError> {
+        let json = serde_json::to_string(lyrics)
+            .map_err(|e| YtMusicError::Storage(format!("Failed to serialize lyrics: {e}")))?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO offline_lyrics (video_id, lyrics_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(video_id) DO UPDATE SET
+                 lyrics_json = excluded.lyrics_json,
+                 updated_at = excluded.updated_at",
+            params![video_id, json, now_ms()],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
+    pub fn get_offline_lyrics(&self, video_id: &str) -> Result<Option<LyricsResult>, YtMusicError> {
+        let conn = self.conn.lock();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT lyrics_json FROM offline_lyrics WHERE video_id = ?1",
+                params![video_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(map_err)?;
+        Ok(raw.and_then(|s| serde_json::from_str::<LyricsResult>(&s).ok()))
+    }
+
+    pub fn delete_offline_lyrics(&self, video_id: &str) -> Result<(), YtMusicError> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "DELETE FROM offline_lyrics WHERE video_id = ?1",
+            params![video_id],
+        )
+        .map_err(map_err)?;
+        Ok(())
+    }
+
     pub fn get_downloaded_track(&self, video_id: &str) -> Result<Option<DownloadedTrack>, YtMusicError> {
         let conn = self.conn.lock();
         conn.query_row(
@@ -895,7 +1001,8 @@ impl Storage {
                     album_title, album_browse_id, duration_text, duration_ms,
                     thumbnail_url, artists_json, is_explicit,
                     origin, status, file_path, cover_path, mime_type,
-                    bitrate, file_size_bytes, downloaded_at
+                    bitrate, file_size_bytes, downloaded_at,
+                    animated_cover_path, has_lyrics
              FROM downloaded_tracks WHERE video_id = ?1",
             params![video_id],
             row_to_downloaded_track,
@@ -912,7 +1019,8 @@ impl Storage {
                         album_title, album_browse_id, duration_text, duration_ms,
                         thumbnail_url, artists_json, is_explicit,
                         origin, status, file_path, cover_path, mime_type,
-                        bitrate, file_size_bytes, downloaded_at
+                        bitrate, file_size_bytes, downloaded_at,
+                        animated_cover_path, has_lyrics
                  FROM downloaded_tracks
                  ORDER BY downloaded_at DESC",
             )
@@ -931,7 +1039,8 @@ impl Storage {
                         album_title, album_browse_id, duration_text, duration_ms,
                         thumbnail_url, artists_json, is_explicit,
                         origin, status, file_path, cover_path, mime_type,
-                        bitrate, file_size_bytes, downloaded_at
+                        bitrate, file_size_bytes, downloaded_at,
+                        animated_cover_path, has_lyrics
                  FROM downloaded_tracks WHERE video_id = ?1",
                 params![video_id],
                 row_to_downloaded_track,
@@ -941,6 +1050,11 @@ impl Storage {
 
         conn.execute(
             "DELETE FROM downloaded_tracks WHERE video_id = ?1",
+            params![video_id],
+        )
+        .map_err(map_err)?;
+        conn.execute(
+            "DELETE FROM offline_lyrics WHERE video_id = ?1",
             params![video_id],
         )
         .map_err(map_err)?;
@@ -993,14 +1107,16 @@ impl Storage {
                     album_title, album_browse_id, duration_text, duration_ms,
                     thumbnail_url, artists_json, is_explicit,
                     origin, status, file_path, cover_path, mime_type,
-                    bitrate, file_size_bytes, downloaded_at
+                    bitrate, file_size_bytes, downloaded_at,
+                    animated_cover_path, has_lyrics
              FROM downloaded_tracks"
         } else {
             "SELECT video_id, title, artist_display, artist_browse_id,
                     album_title, album_browse_id, duration_text, duration_ms,
                     thumbnail_url, artists_json, is_explicit,
                     origin, status, file_path, cover_path, mime_type,
-                    bitrate, file_size_bytes, downloaded_at
+                    bitrate, file_size_bytes, downloaded_at,
+                    animated_cover_path, has_lyrics
              FROM downloaded_tracks WHERE origin = 'AUTO'"
         };
 
@@ -1015,9 +1131,18 @@ impl Storage {
         if include_manual {
             conn.execute("DELETE FROM downloaded_tracks", [])
                 .map_err(map_err)?;
+            conn.execute("DELETE FROM offline_lyrics", [])
+                .map_err(map_err)?;
         } else {
             conn.execute("DELETE FROM downloaded_tracks WHERE origin = 'AUTO'", [])
                 .map_err(map_err)?;
+            for item in &removed {
+                conn.execute(
+                    "DELETE FROM offline_lyrics WHERE video_id = ?1",
+                    params![item.track.video_id],
+                )
+                .map_err(map_err)?;
+            }
         }
 
         if let Some(dl_id) = conn
@@ -1360,5 +1485,71 @@ mod tests {
         assert_eq!(removed_all.len(), 4);
         assert_eq!(st.get_local_playlist_detail(dl_pl.id).unwrap().tracks.len(), 0);
         assert_eq!(st.compute_auto_download_deficit(100).unwrap(), 100);
+    }
+
+    #[test]
+    fn test_most_played_tracks_ordering() {
+        let st = Storage::open(":memory:").unwrap();
+        let t1 = sample_track("low_recent", "Low Recent");
+        let t2 = sample_track("high_older", "High Older");
+        let t3 = sample_track("mid_track", "Mid Track");
+
+        st.record_play(&t2).unwrap();
+        st.record_play(&t2).unwrap();
+        st.record_play(&t2).unwrap();
+        st.record_play(&t3).unwrap();
+        st.record_play(&t3).unwrap();
+        st.record_play(&t1).unwrap();
+
+        let most = st.get_most_played_tracks(10).unwrap();
+        assert_eq!(most.len(), 3);
+        assert_eq!(most[0].video_id, "high_older");
+        assert_eq!(most[1].video_id, "mid_track");
+        assert_eq!(most[2].video_id, "low_recent");
+    }
+
+    #[test]
+    fn test_offline_lyrics_and_download_extras_lifecycle() {
+        use crate::models::LyricLine;
+
+        let st = Storage::open(":memory:").unwrap();
+        let t_auto = sample_track("vid_auto", "Auto Track");
+        let t_manual = sample_track("vid_manual", "Manual Track");
+        st.register_download_track(&t_auto, DownloadOrigin::Auto).unwrap();
+        st.register_download_track(&t_manual, DownloadOrigin::Manual).unwrap();
+
+        let sample_lyrics = LyricsResult {
+            lines: vec![LyricLine {
+                time_ms: Some(1000),
+                end_ms: Some(3000),
+                text: "Hello offline world".to_string(),
+                words: vec![],
+            }],
+            is_synced: true,
+            is_word_synced: false,
+            source: "LRCLIB".to_string(),
+        };
+        st.save_offline_lyrics("vid_auto", &sample_lyrics).unwrap();
+        st.save_offline_lyrics("vid_manual", &sample_lyrics).unwrap();
+        st.update_download_extras("vid_auto", Some("/data/auto.mp4"), true).unwrap();
+        st.update_download_extras("vid_manual", Some("/data/manual.mp4"), true).unwrap();
+
+        let fetched = st.get_downloaded_track("vid_auto").unwrap().unwrap();
+        assert_eq!(fetched.animated_cover_path.as_deref(), Some("/data/auto.mp4"));
+        assert!(fetched.has_lyrics);
+        assert_eq!(
+            st.get_offline_lyrics("vid_auto").unwrap().unwrap().lines[0].text,
+            "Hello offline world"
+        );
+
+        // Keep manual regeneration deletes auto lyrics, retains manual lyrics
+        let removed_auto = st.clear_downloads_for_regeneration(false).unwrap();
+        assert_eq!(removed_auto.len(), 1);
+        assert!(st.get_offline_lyrics("vid_auto").unwrap().is_none());
+        assert!(st.get_offline_lyrics("vid_manual").unwrap().is_some());
+
+        // Manual removal deletes offline lyrics
+        st.remove_downloaded_track("vid_manual").unwrap();
+        assert!(st.get_offline_lyrics("vid_manual").unwrap().is_none());
     }
 }

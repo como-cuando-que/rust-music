@@ -16,12 +16,12 @@ enum class CoverStyle(val label: String) {
 enum class UpdateCheckInterval(val label: String, val intervalMs: Long) {
     DAILY("Diaria", 24L * 60 * 60 * 1000),
     WEEKLY("Semanal", 7L * 24 * 60 * 60 * 1000),
-    MONTHLY("Mensual", 30L * 24 * 60 * 60 * 1000),
-    MANUAL("Solo manual", 0L)
+    MONTHLY("Mensual", 30L * 24 * 60 * 60 * 1000)
 }
 
 enum class AutoDownloadRegenerateInterval(val label: String, val intervalMs: Long) {
     NEVER("Nunca", 0L),
+    DAILY("Diaria", 24L * 60 * 60 * 1000),
     WEEKLY("Semanal", 7L * 24 * 60 * 60 * 1000),
     BIWEEKLY("Cada 15 días", 15L * 24 * 60 * 60 * 1000),
     MONTHLY("Mensual", 30L * 24 * 60 * 60 * 1000)
@@ -210,12 +210,14 @@ data class PlayerSettings(
     val betterLyricsApiUrl: String = "",
     val betterLyricsApiKey: String = "",
     val simpMusicApiUrl: String = "",
-    val updateCheckInterval: UpdateCheckInterval = UpdateCheckInterval.DAILY,
     val lastUpdateCheckMs: Long = 0L,
-    val dismissedUpdateTag: String = "",
+    val updateSnoozedUntilMs: Long = 0L,
+    val updateSnoozedTag: String = "",
+    val updateLatestEtag: String = "",
     val downloadsEnabled: Boolean = true,
     val autoDownloadEnabled: Boolean = false,
     val autoDownloadLimit: Int = 50,
+    val autoDownloadIncludeRecommendations: Boolean = false,
     val downloadWifiOnly: Boolean = true,
     val autoDownloadRegenerateInterval: AutoDownloadRegenerateInterval = AutoDownloadRegenerateInterval.NEVER,
     val autoDownloadRegenKeepManual: Boolean = true,
@@ -282,12 +284,14 @@ object AppSettingsStore {
     private const val KEY_BL_URL = "betterlyrics_api_url"
     private const val KEY_BL_KEY = "betterlyrics_api_key"
     private const val KEY_SM_URL = "simpmusic_api_url"
-    private const val KEY_UPDATE_CHECK_INTERVAL = "update_check_interval"
     private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
-    private const val KEY_DISMISSED_UPDATE_TAG = "dismissed_update_tag"
+    private const val KEY_UPDATE_SNOOZED_UNTIL_MS = "update_snoozed_until_ms"
+    private const val KEY_UPDATE_SNOOZED_TAG = "update_snoozed_tag"
+    private const val KEY_UPDATE_LATEST_ETAG = "update_latest_etag"
     private const val KEY_DOWNLOADS_ENABLED = "downloads_enabled"
     private const val KEY_AUTO_DOWNLOAD_ENABLED = "auto_download_enabled"
     private const val KEY_AUTO_DOWNLOAD_LIMIT = "auto_download_limit"
+    private const val KEY_AUTO_DL_INCLUDE_RECS = "auto_download_include_recommendations"
     private const val KEY_DOWNLOAD_WIFI_ONLY = "download_wifi_only"
     private const val KEY_AUTO_DL_REGEN_INTERVAL = "auto_download_regen_interval"
     private const val KEY_AUTO_DL_REGEN_KEEP_MANUAL = "auto_download_regen_keep_manual"
@@ -359,10 +363,6 @@ object AppSettingsStore {
             ?.let { name -> AppAccentColor.entries.firstOrNull { it.name == name } }
             ?: AppAccentColor.RUST_RED
 
-        val updateInterval = sp.getString(KEY_UPDATE_CHECK_INTERVAL, null)
-            ?.let { name -> UpdateCheckInterval.entries.firstOrNull { it.name == name } }
-            ?: UpdateCheckInterval.DAILY
-
         val autoDlRegenInterval = sp.getString(KEY_AUTO_DL_REGEN_INTERVAL, null)
             ?.let { name -> AutoDownloadRegenerateInterval.entries.firstOrNull { it.name == name } }
             ?: AutoDownloadRegenerateInterval.NEVER
@@ -423,12 +423,14 @@ object AppSettingsStore {
             betterLyricsApiUrl = sp.getString(KEY_BL_URL, "") ?: "",
             betterLyricsApiKey = sp.getString(KEY_BL_KEY, "") ?: "",
             simpMusicApiUrl = sp.getString(KEY_SM_URL, "") ?: "",
-            updateCheckInterval = updateInterval,
             lastUpdateCheckMs = sp.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L),
-            dismissedUpdateTag = sp.getString(KEY_DISMISSED_UPDATE_TAG, "") ?: "",
+            updateSnoozedUntilMs = sp.getLong(KEY_UPDATE_SNOOZED_UNTIL_MS, 0L),
+            updateSnoozedTag = sp.getString(KEY_UPDATE_SNOOZED_TAG, "") ?: "",
+            updateLatestEtag = sp.getString(KEY_UPDATE_LATEST_ETAG, "") ?: "",
             downloadsEnabled = sp.getBoolean(KEY_DOWNLOADS_ENABLED, true),
             autoDownloadEnabled = sp.getBoolean(KEY_AUTO_DOWNLOAD_ENABLED, false),
             autoDownloadLimit = sp.getInt(KEY_AUTO_DOWNLOAD_LIMIT, 50).coerceAtLeast(50),
+            autoDownloadIncludeRecommendations = sp.getBoolean(KEY_AUTO_DL_INCLUDE_RECS, false),
             downloadWifiOnly = sp.getBoolean(KEY_DOWNLOAD_WIFI_ONLY, true),
             autoDownloadRegenerateInterval = autoDlRegenInterval,
             autoDownloadRegenKeepManual = sp.getBoolean(KEY_AUTO_DL_REGEN_KEEP_MANUAL, true),
@@ -477,12 +479,14 @@ object AppSettingsStore {
             putString(KEY_BL_URL, next.betterLyricsApiUrl)
             putString(KEY_BL_KEY, next.betterLyricsApiKey)
             putString(KEY_SM_URL, next.simpMusicApiUrl)
-            putString(KEY_UPDATE_CHECK_INTERVAL, next.updateCheckInterval.name)
             putLong(KEY_LAST_UPDATE_CHECK_MS, next.lastUpdateCheckMs)
-            putString(KEY_DISMISSED_UPDATE_TAG, next.dismissedUpdateTag)
+            putLong(KEY_UPDATE_SNOOZED_UNTIL_MS, next.updateSnoozedUntilMs)
+            putString(KEY_UPDATE_SNOOZED_TAG, next.updateSnoozedTag)
+            putString(KEY_UPDATE_LATEST_ETAG, next.updateLatestEtag)
             putBoolean(KEY_DOWNLOADS_ENABLED, next.downloadsEnabled)
             putBoolean(KEY_AUTO_DOWNLOAD_ENABLED, next.autoDownloadEnabled)
             putInt(KEY_AUTO_DOWNLOAD_LIMIT, next.autoDownloadLimit.coerceAtLeast(50))
+            putBoolean(KEY_AUTO_DL_INCLUDE_RECS, next.autoDownloadIncludeRecommendations)
             putBoolean(KEY_DOWNLOAD_WIFI_ONLY, next.downloadWifiOnly)
             putString(KEY_AUTO_DL_REGEN_INTERVAL, next.autoDownloadRegenerateInterval.name)
             putBoolean(KEY_AUTO_DL_REGEN_KEEP_MANUAL, next.autoDownloadRegenKeepManual)

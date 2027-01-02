@@ -7,6 +7,26 @@ Todos los cambios notables de **Rust Music** se documentan en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/),
 y este proyecto sigue [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [0.5.0] - 2027-01-02
+
+### Añadido
+- **Descarga offline completa (audio + letras + carátula + carátula animada):** las descargas manuales y automáticas ahora guardan también las letras sincronizadas/karaoke en SQLite (`offline_lyrics`) y el archivo `.mp4` directo de la carátula animada (Apple Music AVC SDR) en `filesDir/downloads/animated/` para reproducción 100% sin conexión.
+- **Modo «Inicio sin conexión» reactivo:** `NetworkMonitor` detecta la conectividad real en tiempo real. Al estar sin internet, *Inicio* muestra un banner indicador **Sin conexión** y presenta tus canciones descargadas en el mismo formato de estanterías (*Lista de 4* / *Cuadros* con portadas locales y cola offline continua); al volver la conexión se actualiza automáticamente y reanuda descargas pendientes.
+- **Descargas automáticas por gustos y renovación diaria:** ahora prioriza tus *Me gusta* y *canciones más reproducidas* (`play_count DESC`), añade el interruptor opcional **«Combinar con recomendaciones»** (desactivado por defecto) e incorpora la opción de **renovación diaria** (*Nunca / Diaria / Semanal / Cada 15 días / Mensual*).
+- **Carátula animada en el MiniPlayer:** cuando la pista actual tiene portada en movimiento (`.mp4` local o `.m3u8` remoto/caché), se muestra también en el reproductor minimizado usando un único decodificador de video activo a la vez entre `MiniPlayer` y `FullPlayerScreen`.
+- **Actualizaciones automáticas con caché ETag:** se retiró la búsqueda manual en favor de comprobaciones automáticas cada 12 horas mediante HTTP condicional (`If-None-Match` / `304 Not Modified`), con aviso emergente de **Descargar** o **Recordar más tarde** (24 h).
+
+### Cambiado
+- **Cohesión visual total *in-tree* (`Liquid Glass`, `Material You`, `Original`):** sustituidos los `DropdownMenu`, `AlertDialog` y `Dialog` en sub-ventanas separadas por capas flotantes *in-tree* que muestrean `mainHazeState` / `playerHazeState` en vivo: menús de 3 puntos (`⋮` en *Inicio*, *Buscar* —añadido también al *Resultado principal*—, *Biblioteca*, *Playlists*, *Álbumes* y *Artistas*), submenús `•••` y Aleatorio/Repetir del reproductor, diálogos de cola/proveedores de letras, modales/chips/sliders (`LiquidGlassSlider`) de *Ajustes* e indicadores `PullToRefresh`.
+- **Gestos adaptativos en la Cola del reproductor:** rediseñadas las píldoras al deslizar (*Quitar*, *Siguiente*, *Me gusta*), el estado de arrastre (`≡`) y el resaltado de la canción actual para armonizar con *Liquid Glass* (cristal esmerilado con halo sutil), *Material You Expressive* (`CircleShape` con transición `primaryContainer` → `primaryAccent`) y *Original*.
+- **Ícono de la app idéntico al del repositorio:** actualizados `ic_launcher_background`, `ic_launcher_foreground`, `ic_launcher_monochrome` (Android 13+) e `ic_app_logo_full` replicando 1:1 el degradado y brillo superior de `assets/logo.svg`.
+- **Playlist «Descargas» fijada al inicio:** ahora aparece siempre arriba del todo en *Biblioteca → Playlists*, antes de las listas de YouTube Music.
+
+### Corregido
+- **Franja negra superior en playlists, álbumes y artistas:** reemplazado el contenedor `Column` por un `Box` con degradado ambiental continuo desde `y = 0` teñido con la portada y flecha de retroceso flotante adaptable.
+- **Regreso a raíz en las 4 pestañas:** rastreo de `activeTopLevelTab` en la pila de navegación para que pulsar *Inicio*, *Buscar*, *Biblioteca* o *Ajustes* desde cualquier sub-pantalla regrese a su raíz manteniendo resaltada la pestaña activa.
+- **Avatar de Google en *Ajustes → Cuenta y datos*:** ahora muestra tu foto de perfil real tanto en la tarjeta principal de Ajustes como dentro de *Cuenta y datos*, corrige la URL de avatar en `normalize_thumb_url` (`=s256-c`) y refresca los datos del perfil en segundo plano (`refresh_account_info`).
+
 ## [0.4.0] - 2027-01-01
 
 ### Añadido

@@ -272,6 +272,160 @@ pub async fn fetch_animated_artwork(
     found_artwork
 }
 
+/// Parses an Apple Music HLS master `.m3u8` and picks the best mobile-friendly AVC (H.264) SDR
+/// video variant (preferring 450..=768px for crisp quality at ~2-5 MB offline footprint).
+pub fn pick_best_avc_variant_m3u8(master_m3u8: &str) -> Option<String> {
+    let lines: Vec<&str> = master_m3u8.lines().map(str::trim).collect();
+    let mut best: Option<(i32, i32, String)> = None; // (score, -avg_bw, url)
+
+    let parse_attr_u64 = |attrs: &str, key: &str| -> Option<u64> {
+        let needle = format!("{key}=");
+        let pos = attrs.find(&needle)?;
+        let rest = &attrs[pos + needle.len()..];
+        let val = rest.split(',').next()?.trim().trim_matches('"');
+        val.parse::<u64>().ok()
+    };
+
+    let parse_resolution = |attrs: &str| -> Option<(u32, u32)> {
+        let pos = attrs.find("RESOLUTION=")?;
+        let rest = &attrs[pos + "RESOLUTION=".len()..];
+        let val = rest.split(',').next()?.trim().trim_matches('"');
+        let (w_s, h_s) = val.split_once('x')?;
+        Some((w_s.parse().ok()?, h_s.parse().ok()?))
+    };
+
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i];
+        if let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") {
+            let mut j = i + 1;
+            while j < lines.len() && (lines[j].is_empty() || lines[j].starts_with('#')) {
+                j += 1;
+            }
+            if j < lines.len() {
+                let candidate_url = lines[j];
+                if !candidate_url.contains("iframe")
+                    && !candidate_url.contains("trickPlay")
+                    && candidate_url.contains(".m3u8")
+                {
+                    let mut score = 0i32;
+                    let is_avc = attrs.contains("avc1");
+                    let is_hevc = attrs.contains("hvc1") || attrs.contains("hev1");
+                    let is_sdr = attrs.contains("VIDEO-RANGE=SDR") || !attrs.contains("VIDEO-RANGE=");
+                    if is_avc {
+                        score += 100;
+                    } else if is_hevc {
+                        score -= 40;
+                    }
+                    if is_sdr {
+                        score += 40;
+                    }
+                    if let Some((w, h)) = parse_resolution(attrs) {
+                        let min_dim = w.min(h);
+                        let max_dim = w.max(h);
+                        if (450..=768).contains(&min_dim) && max_dim <= 1024 {
+                            score += 60;
+                        } else if (360..=449).contains(&min_dim) {
+                            score += 35;
+                        } else if max_dim <= 1280 {
+                            score += 20;
+                        } else {
+                            score -= 30; // avoid 2160x2160 4K files for offline mobile
+                        }
+                    }
+                    let avg_bw = parse_attr_u64(attrs, "AVERAGE-BANDWIDTH")
+                        .or_else(|| parse_attr_u64(attrs, "BANDWIDTH"))
+                        .unwrap_or(2_000_000) as i64;
+                    // Prefer compact ~800kbps-2.5Mbps stream when tied
+                    let bw_tie = if avg_bw <= 2_500_000 {
+                        -(avg_bw / 1000) as i32
+                    } else {
+                        -((avg_bw / 500) as i32)
+                    };
+                    if best
+                        .as_ref()
+                        .map(|(bs, bbw, _)| score > *bs || (score == *bs && bw_tie > *bbw))
+                        .unwrap_or(true)
+                    {
+                        best = Some((score, bw_tie, candidate_url.to_string()));
+                    }
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    best.map(|(_, _, u)| u)
+}
+
+/// Extracts the direct fragmented `.mp4` URI referenced by `#EXT-X-MAP:URI="..."`
+/// (or the first `.mp4` segment line) inside an HLS media playlist, resolved against `variant_url`.
+pub fn extract_mp4_uri_from_variant(variant_url: &str, variant_m3u8: &str) -> Option<String> {
+    let base = url::Url::parse(variant_url).ok()?;
+    for raw in variant_m3u8.lines() {
+        let line = raw.trim();
+        if line.starts_with("#EXT-X-MAP:") {
+            if let Some(pos) = line.find("URI=\"") {
+                let tail = &line[pos + 5..];
+                if let Some(end) = tail.find('"') {
+                    let rel = &tail[..end];
+                    if !rel.is_empty() {
+                        return base.join(rel).ok().map(|u| u.to_string());
+                    }
+                }
+            }
+        }
+    }
+    for raw in variant_m3u8.lines() {
+        let line = raw.trim();
+        if !line.is_empty() && !line.starts_with('#') && line.contains(".mp4") {
+            return base.join(line).ok().map(|u| u.to_string());
+        }
+    }
+    None
+}
+
+/// Resolves an Apple Music HLS master `.m3u8` URL into a direct, DRM-free fragmented `.mp4`
+/// video URL suitable for offline storage and looping ExoPlayer playback.
+pub async fn resolve_animated_artwork_mp4_url(
+    client: &InnerTubeClient,
+    master_m3u8_url: &str,
+) -> Option<String> {
+    let trimmed = master_m3u8_url.trim();
+    if !is_valid_m3u8(trimmed) {
+        return None;
+    }
+    let master_resp = client
+        .http()
+        .get(trimmed)
+        .timeout(SEARCH_TIMEOUT)
+        .header("User-Agent", DESKTOP_UA)
+        .send()
+        .await
+        .ok()?;
+    if !master_resp.status().is_success() {
+        return None;
+    }
+    let master_body = master_resp.text().await.ok()?;
+    let variant_url = pick_best_avc_variant_m3u8(&master_body)?;
+
+    let variant_resp = client
+        .http()
+        .get(&variant_url)
+        .timeout(PAGE_TIMEOUT)
+        .header("User-Agent", DESKTOP_UA)
+        .send()
+        .await
+        .ok()?;
+    if !variant_resp.status().is_success() {
+        return None;
+    }
+    let variant_body = variant_resp.text().await.ok()?;
+    extract_mp4_uri_from_variant(&variant_url, &variant_body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,5 +451,38 @@ mod tests {
     fn test_parse_apple_music_motion_urls_none_when_static() {
         let sample = r#"<html><body><img src="https://is1-ssl.mzstatic.com/static.jpg" /></body></html>"#;
         assert!(parse_apple_music_motion_urls(sample).is_none());
+    }
+
+    #[test]
+    fn test_pick_best_avc_variant_and_extract_mp4() {
+        let master = r#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-I-FRAME-STREAM-INF:AVERAGE-BANDWIDTH=419611,BANDWIDTH=503700,VIDEO-RANGE=SDR,CODECS="avc1.64001f",RESOLUTION=486x486,URI="https://mvod.itunes.apple.com/if.m3u8"
+#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=1859556,BANDWIDTH=2177387,VIDEO-RANGE=SDR,CODECS="hvc1.2.20000000.L123.B0",RESOLUTION=768x768
+https://mvod.itunes.apple.com/path/hevc_768.m3u8
+#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=14262650,BANDWIDTH=19006068,VIDEO-RANGE=SDR,CODECS="avc1.640032",RESOLUTION=2160x2160
+https://mvod.itunes.apple.com/path/avc_2160.m3u8
+#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=766942,BANDWIDTH=887529,VIDEO-RANGE=SDR,CODECS="avc1.64001f",RESOLUTION=486x486
+https://mvod.itunes.apple.com/path/P359476169_Anull_video_gr210_sdr_486x486.m3u8
+"#;
+        let picked = pick_best_avc_variant_m3u8(master).expect("should pick AVC 486x486");
+        assert_eq!(
+            picked,
+            "https://mvod.itunes.apple.com/path/P359476169_Anull_video_gr210_sdr_486x486.m3u8"
+        );
+
+        let variant = r#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-MAP:URI="P359476169_Anull_video_gr210_sdr_486x486-.mp4",BYTERANGE="897@0"
+#EXTINF:4.56667,
+#EXT-X-BYTERANGE:506631@897
+P359476169_Anull_video_gr210_sdr_486x486-.mp4
+#EXT-X-ENDLIST
+"#;
+        let mp4 = extract_mp4_uri_from_variant(&picked, variant).expect("should extract mp4");
+        assert_eq!(
+            mp4,
+            "https://mvod.itunes.apple.com/path/P359476169_Anull_video_gr210_sdr_486x486-.mp4"
+        );
     }
 }

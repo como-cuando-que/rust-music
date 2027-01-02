@@ -8,6 +8,9 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.ytmusic.rust.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -41,6 +44,19 @@ sealed class ReleaseNoteBlock {
 }
 
 object AppUpdater {
+    /** Maximum 2 lightweight conditional requests per day (well under GitHub's 60 req/hr limit). */
+    const val AUTO_UPDATE_CHECK_INTERVAL_MS = 12L * 60 * 60 * 1000L
+
+    /** Cooldown applied when user taps "Recordar más tarde" on an update prompt. */
+    const val REMIND_LATER_SNOOZE_MS = 24L * 60 * 60 * 1000L
+
+    private val _pendingUpdate = MutableStateFlow<ReleaseUpdateInfo?>(null)
+    val pendingUpdate: StateFlow<ReleaseUpdateInfo?> = _pendingUpdate.asStateFlow()
+
+    fun setPendingUpdate(info: ReleaseUpdateInfo?) {
+        _pendingUpdate.value = info
+    }
+
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -54,26 +70,38 @@ object AppUpdater {
     private var cachedTagBlocks: Pair<String, List<ReleaseNoteBlock>>? = null
 
     private const val LOCAL_CURRENT_NOTES_ES = """### Añadido
-- **Descargas offline habilitadas por defecto:** descarga canciones individuales, álbumes y playlists completas en almacenamiento dedicado (`filesDir/downloads/`) fuera de la caché LRU, con reproducción directa sin internet e insignia `OFFLINE`.
-- **Playlist local exclusiva y descarga automática inteligente:** activa en *Ajustes → Descargas y sin conexión* la descarga automática con límite configurable desde **50 canciones hacia arriba** (`50`–`500` o valor personalizado `≥ 50`). Las descargas manuales se suman automáticamente a esa misma lista local (sin subirse a Google), ampliar el límite solo descarga las faltantes y puedes regenerarla *conservando o borrando tus propias descargas* (manual o programada).
-- **Carátulas animadas (Apple Music HLS):** resolución pública de streams `.m3u8` `1:1` y `3:4` con caché en SQLite y reproducción silenciosa en `TextureView` con fundido progresivo inferior, solo mientras el reproductor está abierto (con opción *solo Wi-Fi*).
+- **Descarga offline completa (audio + letras + carátula + carátula animada):** las descargas ahora guardan también letras sincronizadas/karaoke en SQLite y el `.mp4` directo de la carátula animada (Apple Music AVC SDR) para reproducción 100% sin conexión.
+- **Modo Inicio sin conexión automático:** cuando no hay internet, *Inicio* muestra tus canciones descargadas en el mismo formato de estanterías (*Lista de 4* / *Cuadros*) con indicador visual *Sin conexión*, y se actualiza solo en cuanto regresa la red.
+- **Descargas automáticas basadas en tus gustos:** prioriza tus *Me gusta* y *canciones más reproducidas* con interruptor opcional *«Combinar con recomendaciones»* (desactivado por defecto) y nueva opción de **renovación diaria**.
+- **Carátula en movimiento en el MiniPlayer:** cuando la canción actual tiene portada animada (local o en caché/red), se muestra también en el reproductor minimizado usando un único decodificador de video activo.
+- **Actualizaciones automáticas con ETag:** comprobación silenciosa cada 12 horas sin saturar GitHub (HTTP `304`) y aviso con botones **Descargar** o **Recordar más tarde** (24 h).
 
 ### Cambiado
-- **Motor Rust y caché:** runtime Tokio ampliado a 4 hilos, migración no destructiva en SQLite para conservar múltiples artistas y `is_explicit`, y `TrackPreloader` que omite descargas ya guardadas y precargas lineales durante *Shuffle*.
+- **Cohesión visual total *in-tree*:** todos los menús de 3 puntos (`⋮` / `•••`), selector Aleatorio/Repetir, hoja de acciones de canción en *Inicio/Buscar/Playlists/Biblioteca*, diálogos modales, controles de *Ajustes* y gestos de deslizar en la cola ahora renderizan **cristal real Liquid Glass** y **paleta expresiva Material You** en vivo.
+- **Ícono de la app actualizado:** ahora coincide 1:1 con el logo degradado y brillante del repositorio (`assets/logo.svg`), incluyendo soporte monocromo para Android 13+.
+- **Playlist «Descargas» fijada arriba:** ahora aparece primero en *Biblioteca → Playlists*, antes de las playlists de YouTube Music.
 
 ### Corregido
-- **Estabilidad de cola y sesiones:** corregido el desfase de índices entre Rust y ExoPlayer al añadir canciones duplicadas a la cola, persistido `savedStartOffset` en `PlaybackSessionStore` para colas > 80 pistas, añadida confirmación al borrar playlists locales y resueltas todas las advertencias de `cargo clippy`."""
+- **Franja negra superior en playlists/álbumes/artistas:** degradado ambiental continuo desde `y = 0` detrás de la flecha de retroceso flotante.
+- **Navegación de regreso en las 4 pestañas:** pulsar *Inicio*, *Buscar*, *Biblioteca* o *Ajustes* estando en cualquier sub-pantalla regresa correctamente a su raíz y mantiene resaltada la pestaña activa.
+- **Avatar de Google en *Ajustes → Cuenta y datos*:** ahora muestra tu foto de perfil real (`=s256-c`) y la refresca automáticamente en segundo plano."""
 
     private const val LOCAL_CURRENT_NOTES_EN = """### Added
-- **Offline music downloads enabled by default:** download single tracks, full albums, and playlists into dedicated storage (`filesDir/downloads/`) outside ExoPlayer's LRU cache, with instant zero-network local playback and `OFFLINE` quality badge.
-- **Exclusive local playlist & smart auto-download:** toggle auto-download in *Settings → Downloads & Offline* with a configurable minimum limit of **50 tracks and up** (`50`–`500` presets or custom `≥ 50`). Manual downloads automatically join that exclusive local playlist (never synced to Google), raising the limit downloads only the remaining deficit, and you can regenerate/wipe the list *preserving or wiping your manual downloads* (on demand or scheduled).
-- **Animated album covers (Apple Music HLS):** public `.m3u8` resolution (`1:1` square & `3:4` tall) cached in SQLite and rendered silently on a `TextureView` with Apple Music-style bottom gradient fade strictly while the player is open (with *Wi-Fi only* option).
+- **Complete offline download bundle (audio + lyrics + cover + animated cover):** downloads now persist synced/karaoke lyrics in SQLite and the direct Apple Music AVC SDR `.mp4` motion cover for true zero-network playback.
+- **Automatic offline Home mode:** when disconnected, *Home* renders your downloaded tracks in the same shelf layout (*4-Row List* / *Cards*) with an *Offline* indicator and automatically refreshes as soon as connectivity returns.
+- **Taste-driven auto-downloads:** prioritizes your *Likes* and *most-played tracks* with an optional *«Blend with recommendations»* toggle (off by default) and a new **Daily** regeneration schedule.
+- **Animated cover in MiniPlayer:** displays the motion artwork on the minimized player using a single active video decoder at a time.
+- **Automatic ETag-cached updater:** silently checks every 12 hours without hitting GitHub rate limits (HTTP `304`) and prompts with **Download** or **Remind later** (24h).
 
 ### Changed
-- **Rust core & preloader:** bumped Tokio runtime to 4 worker threads, added non-destructive SQLite migrations preserving multiple artists and `is_explicit`, and updated `TrackPreloader` to skip downloaded tracks and linear preloads during *Shuffle*.
+- **Full in-tree visual cohesion:** every 3-dot track menu (`⋮` / `•••`), Shuffle/Repeat popover, action sheets across *Home/Search/Playlists/Library*, dialogs, *Settings* controls, and queue swipe-action pills now render true live **Liquid Glass** blur and **Material You Expressive** palettes.
+- **Updated app icon:** matches the repository's glossy gradient `assets/logo.svg` 1:1 with Android 13+ monochrome support.
+- **Pinned «Descargas» playlist:** now appears at the very top of *Library → Playlists* above remote YouTube Music playlists.
 
 ### Fixed
-- **Queue & session reliability:** prevented Rust/ExoPlayer queue index desync when adding duplicate tracks, persisted `savedStartOffset` in `PlaybackSessionStore` for queues > 80 tracks, added confirmation before deleting local playlists, and cleared all `cargo clippy` warnings."""
+- **Top black bar in playlists/albums/artists:** continuous full-bleed atmospheric gradient starting at `y = 0` behind a floating back button.
+- **4-tab back-to-root navigation:** tapping *Home*, *Search*, *Library*, or *Settings* while inside any nested detail screen cleanly pops back to that tab's root while keeping the active tab highlighted.
+- **Google avatar in *Settings → Account & Data*:** displays your actual profile photo (`=s256-c`) and refreshes it automatically in the background."""
 
     private fun extractLocalizedMarkdown(
         rawMarkdown: String,
@@ -298,25 +326,35 @@ object AppUpdater {
 
     suspend fun checkForUpdates(
         currentVersion: String = BuildConfig.VERSION_NAME,
-        repo: String = BuildConfig.GITHUB_REPO
+        repo: String = BuildConfig.GITHUB_REPO,
+        ifNoneMatch: String? = null
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url("https://api.github.com/repos/$repo/releases/latest")
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "RustMusic/$currentVersion")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
+            if (!ifNoneMatch.isNullOrBlank()) {
+                reqBuilder.header("If-None-Match", ifNoneMatch)
+            }
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.code == 304) {
+                    return@withContext UpdateCheckResult.UpToDate(currentVersion, null)
+                }
                 if (resp.code == 404) {
                     return@withContext UpdateCheckResult.UpToDate(currentVersion, null)
                 }
                 if (!resp.isSuccessful) {
                     return@withContext UpdateCheckResult.Error("Error HTTP ${resp.code} al consultar GitHub")
                 }
+                resp.header("ETag")?.takeIf { it.isNotBlank() }?.let { etag ->
+                    AppSettingsStore.update { it.copy(updateLatestEtag = etag) }
+                }
                 val body = resp.body?.string().orEmpty()
                 val json = JSONObject(body)
                 val tagName = json.optString("tag_name").trim()
                 if (tagName.isBlank()) {
+                    _pendingUpdate.value = null
                     return@withContext UpdateCheckResult.UpToDate(currentVersion, null)
                 }
                 val title = json.optString("name").ifBlank { "Rust Music $tagName" }
@@ -342,19 +380,20 @@ object AppUpdater {
 
                 val versionClean = tagName.removePrefix("v").removePrefix("V")
                 if (compareSemVer(tagName, currentVersion) > 0) {
-                    UpdateCheckResult.UpdateAvailable(
-                        ReleaseUpdateInfo(
-                            tagName = tagName,
-                            versionName = versionClean,
-                            title = title,
-                            releaseNotes = notes,
-                            htmlUrl = htmlUrl,
-                            apkDownloadUrl = apkUrl,
-                            apkFileName = apkName,
-                            apkSizeBytes = apkSize
-                        )
+                    val info = ReleaseUpdateInfo(
+                        tagName = tagName,
+                        versionName = versionClean,
+                        title = title,
+                        releaseNotes = notes,
+                        htmlUrl = htmlUrl,
+                        apkDownloadUrl = apkUrl,
+                        apkFileName = apkName,
+                        apkSizeBytes = apkSize
                     )
+                    _pendingUpdate.value = info
+                    UpdateCheckResult.UpdateAvailable(info)
                 } else {
+                    _pendingUpdate.value = null
                     UpdateCheckResult.UpToDate(currentVersion, tagName)
                 }
             }

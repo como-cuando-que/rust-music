@@ -48,6 +48,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -57,6 +59,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,6 +75,7 @@ import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -79,16 +85,19 @@ import androidx.navigation.navArgument
 import com.ytmusic.rust.data.AppScreenCache
 import com.ytmusic.rust.data.AppSettingsStore
 import com.ytmusic.rust.data.AppUpdater
+import com.ytmusic.rust.data.NetworkMonitor
 import com.ytmusic.rust.data.ReleaseUpdateInfo
-import com.ytmusic.rust.data.UpdateCheckInterval
 import com.ytmusic.rust.data.UpdateCheckResult
 import com.ytmusic.rust.data.VisualStyle
 import com.ytmusic.rust.playback.PlaybackController
 import com.ytmusic.rust.playback.TrackDownloadManager
+import com.ytmusic.rust.ui.components.AdaptiveInTreeDialog
+import com.ytmusic.rust.ui.components.AdaptiveTrackActionSheet
 import com.ytmusic.rust.ui.components.AddToPlaylistDialog
 import com.ytmusic.rust.ui.components.FormattedReleaseNotes
-import com.ytmusic.rust.ui.components.adaptiveDialogContainerColor
-import com.ytmusic.rust.ui.components.adaptiveDialogShape
+import com.ytmusic.rust.ui.components.LocalMainHazeState
+import com.ytmusic.rust.ui.components.LocalTrackActionSheetLauncher
+import com.ytmusic.rust.ui.components.TrackActionSheetRequest
 import com.ytmusic.rust.ui.components.liquidGlass
 import com.ytmusic.rust.ui.components.liquidGlassSource
 import com.ytmusic.rust.ui.theme.CoverColorPalette
@@ -122,6 +131,7 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 import uniffi.ytmusic_core.AccountInfo
+import uniffi.ytmusic_core.AnimatedArtwork
 import uniffi.ytmusic_core.BrowseCard
 import uniffi.ytmusic_core.LocalPlaylist
 import uniffi.ytmusic_core.Track
@@ -152,9 +162,21 @@ fun YtMusicRoot(
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
+    val topLevelRoutes = remember { setOf(Routes.HOME, Routes.SEARCH, Routes.LIBRARY, Routes.SETTINGS) }
+    val activeTopLevelTab = remember(backStack) {
+        val entries = navController.currentBackStack.value
+        entries.asReversed()
+            .firstOrNull { it.destination.route in topLevelRoutes }
+            ?.destination
+            ?.route
+            ?: Routes.HOME
+    }
     val playbackState by controller.state.collectAsState()
     val historyVersion by controller.historyVersion.collectAsState()
     val settings by AppSettingsStore.state.collectAsState()
+    val isOnline by NetworkMonitor.isOnline.collectAsState()
+    val downloadsMap by TrackDownloadManager.downloads.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -198,6 +220,43 @@ fun YtMusicRoot(
     var autoDownloadProgress by remember { mutableFloatStateOf(0f) }
     var autoDownloadDetail by remember { mutableStateOf("") }
     var autoDownloadedApk by remember { mutableStateOf<File?>(null) }
+    var activeTrackSheet by remember { mutableStateOf<TrackActionSheetRequest?>(null) }
+    var currentAnimatedArtwork by remember(playbackState.currentTrack?.videoId) { mutableStateOf<AnimatedArtwork?>(null) }
+
+    val currentTrack = playbackState.currentTrack
+    val localAnimatedCoverPath = remember(currentTrack?.videoId, downloadsMap) {
+        currentTrack?.videoId?.let { TrackDownloadManager.getCompletedAnimatedCoverFile(it)?.absolutePath }
+    }
+
+    LaunchedEffect(
+        currentTrack?.videoId,
+        localAnimatedCoverPath,
+        settings.animatedCoversEnabled,
+        settings.animatedCoversWifiOnly,
+        isOnline
+    ) {
+        val tr = currentTrack
+        if (tr == null || !settings.animatedCoversEnabled) {
+            currentAnimatedArtwork = null
+            return@LaunchedEffect
+        }
+        if (localAnimatedCoverPath != null) {
+            return@LaunchedEffect
+        }
+        if (!isOnline || (settings.animatedCoversWifiOnly && !TrackDownloadManager.isWifiConnected(context))) {
+            currentAnimatedArtwork = null
+            return@LaunchedEffect
+        }
+        val reqVid = tr.videoId
+        val fetched = withContext(Dispatchers.IO) {
+            runCatching {
+                engine.getAnimatedArtwork(tr.title, tr.artistDisplay, tr.albumTitle)
+            }.getOrNull()
+        }
+        if (reqVid == playbackState.currentTrack?.videoId) {
+            currentAnimatedArtwork = fetched
+        }
+    }
 
     LaunchedEffect(authVersion) {
         val currentRefreshSnapshot = libraryRefreshTrigger
@@ -265,19 +324,57 @@ fun YtMusicRoot(
         TrackDownloadManager.syncAutoDownloadsIfNeeded()
     }
 
-    LaunchedEffect(Unit) {
+    var wasOfflineForHooks by remember { mutableStateOf(!isOnline) }
+    LaunchedEffect(isOnline) {
+        if (!isOnline) {
+            wasOfflineForHooks = true
+            return@LaunchedEffect
+        }
+        if (wasOfflineForHooks) {
+            wasOfflineForHooks = false
+            TrackDownloadManager.onNetworkRestored()
+        }
+        if (accountInfo.signedIn) {
+            val refreshed = withContext(Dispatchers.IO) {
+                runCatching { engine.refreshAccountInfo() }.getOrNull()
+            }
+            if (refreshed != null && refreshed.signedIn) {
+                accountInfo = refreshed
+            }
+        }
+    }
+
+    var updateCheckTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                updateCheckTick++
+                TrackDownloadManager.checkScheduledRegeneration()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(updateCheckTick, isOnline) {
+        if (!isOnline) return@LaunchedEffect
         val s = AppSettingsStore.current
-        if (s.updateCheckInterval != UpdateCheckInterval.MANUAL) {
-            val now = System.currentTimeMillis()
-            if (now - s.lastUpdateCheckMs >= s.updateCheckInterval.intervalMs) {
-                delay(2_500L)
-                val res = AppUpdater.checkForUpdates()
-                if (res is UpdateCheckResult.UpToDate || res is UpdateCheckResult.UpdateAvailable) {
-                    AppSettingsStore.update { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
-                }
-                if (res is UpdateCheckResult.UpdateAvailable && res.info.tagName != AppSettingsStore.current.dismissedUpdateTag) {
-                    autoUpdateInfo = res.info
-                }
+        val now = System.currentTimeMillis()
+        val snoozeExpired = s.updateSnoozedTag.isNotBlank() && now >= s.updateSnoozedUntilMs
+        val due = (now - s.lastUpdateCheckMs) >= AppUpdater.AUTO_UPDATE_CHECK_INTERVAL_MS || snoozeExpired
+        if (!due) return@LaunchedEffect
+        delay(2_200L)
+        val etagToSend = if (snoozeExpired) null else s.updateLatestEtag.ifBlank { null }
+        val res = AppUpdater.checkForUpdates(ifNoneMatch = etagToSend)
+        if (res is UpdateCheckResult.UpToDate || res is UpdateCheckResult.UpdateAvailable) {
+            AppSettingsStore.update { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
+        }
+        if (res is UpdateCheckResult.UpdateAvailable) {
+            val cur = AppSettingsStore.current
+            val curNow = System.currentTimeMillis()
+            val isSnoozed = res.info.tagName == cur.updateSnoozedTag && curNow < cur.updateSnoozedUntilMs
+            if (!isSnoozed) {
+                autoUpdateInfo = res.info
             }
         }
     }
@@ -357,6 +454,10 @@ fun YtMusicRoot(
     }
 
     YtMusicTheme(settings = settings, coverPalette = coverPalette) {
+    CompositionLocalProvider(
+        LocalMainHazeState provides (if (settings.liquidGlassEnabled) mainHazeState else null),
+        LocalTrackActionSheetLauncher provides { req -> dismissActiveInputFocus(); activeTrackSheet = req }
+    ) {
     Box(modifier = Modifier.fillMaxSize().background(YtBlack)) {
         // Content layer scrolls cleanly edge-to-edge behind the floating glass MiniPlayer & NavBar
         Box(
@@ -445,9 +546,21 @@ fun YtMusicRoot(
                         accountInfo = accountInfo,
                         authVersion = authVersion,
                         currentVideoId = playbackState.currentTrack?.videoId,
+                        isOnline = isOnline,
                         retapTick = homeRetapTick,
                         onOpenAccount = { dismissActiveInputFocus(); showAccountDialog = true },
                         onPlayTrack = { controller.playTrack(it, autoRadio = true) },
+                        onPlayTracks = { tracks, idx, shuf -> controller.playTracks(tracks, idx, shuf) },
+                        onOpenDownloadsPlaylist = {
+                            scope.launch {
+                                val dlId = withContext(Dispatchers.IO) {
+                                    runCatching { engine.ensureDownloadsPlaylist().id }.getOrNull()
+                                }
+                                if (dlId != null) {
+                                    navController.navigate(Routes.localPlaylist(dlId))
+                                }
+                            }
+                        },
                         onPlayNext = { controller.playNext(it); toast("Reproducir siguiente") },
                         onAddToQueue = {
                             val added = controller.addToQueue(it)
@@ -656,11 +769,16 @@ fun YtMusicRoot(
                     .navigationBarsPadding()
             ) {
                 if (playbackState.currentTrack != null) {
+                    val miniMotionSource = localAnimatedCoverPath
+                        ?: currentAnimatedArtwork?.squareVideoUrl
+                        ?: currentAnimatedArtwork?.tallVideoUrl
                     MiniPlayer(
                         state = playbackState,
                         positionFlow = controller.positionMs,
                         settings = settings,
                         hazeState = if (settings.liquidGlassEnabled) mainHazeState else null,
+                        animatedMediaSource = miniMotionSource,
+                        animatedCoverActive = !playerExpanded && playbackState.isPlaying && settings.animatedCoversEnabled,
                         onClick = { dismissActiveInputFocus(); playerExpanded = true },
                         onTogglePlayPause = controller::togglePlayPause,
                         onSkipNext = controller::skipNext,
@@ -682,23 +800,27 @@ fun YtMusicRoot(
                     )
                 }
                 LiquidGlassNavBar(
-                    currentRoute = currentRoute,
+                    currentRoute = activeTopLevelTab,
                     visualStyle = settings.visualStyle,
                     hazeState = if (settings.liquidGlassEnabled) mainHazeState else null,
                     blurDp = settings.liquidGlassBlurDp,
                     transparency = settings.liquidGlassTransparency,
                     onSelectRoute = { route ->
-                        if (route == currentRoute) {
-                            when (route) {
-                                Routes.HOME -> homeRetapTick++
-                                Routes.LIBRARY -> libraryRetapTick++
-                                Routes.SEARCH -> searchRetapTick++
-                                Routes.SETTINGS -> settingsRetapTick++
+                        dismissActiveInputFocus()
+                        if (route == activeTopLevelTab) {
+                            if (currentRoute != route) {
+                                navController.popBackStack(route, inclusive = false)
+                            } else {
+                                when (route) {
+                                    Routes.HOME -> homeRetapTick++
+                                    Routes.LIBRARY -> libraryRetapTick++
+                                    Routes.SEARCH -> searchRetapTick++
+                                    Routes.SETTINGS -> settingsRetapTick++
+                                }
                             }
                         } else {
-                            dismissActiveInputFocus()
                             navController.navigate(route) {
-                                popUpTo(Routes.HOME) { saveState = true }
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                                 launchSingleTop = true
                                 restoreState = true
                             }
@@ -719,6 +841,9 @@ fun YtMusicRoot(
                 state = playbackState,
                 positionFlow = controller.positionMs,
                 settings = settings,
+                animatedArtwork = currentAnimatedArtwork,
+                localAnimatedCoverPath = localAnimatedCoverPath,
+                isVisible = playerExpanded,
                 initialSheet = pendingPlayerSheet,
                 onConsumeInitialSheet = { pendingPlayerSheet = PlayerInitialSheet.NONE },
                 getCurrentPositionMs = controller::getCurrentPositionMs,
@@ -832,67 +957,9 @@ fun YtMusicRoot(
             } else {
                 Color.White
             }
-            AlertDialog(
+            AdaptiveInTreeDialog(
                 onDismissRequest = { if (!autoDownloading) autoUpdateInfo = null },
-                shape = adaptiveDialogShape(),
-                containerColor = adaptiveDialogContainerColor(),
-                title = {
-                    Text(
-                        text = "Nueva versión: ${info.tagName}",
-                        color = YtTextPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (info.releaseNotes.isNotBlank()) {
-                            val parsedBlocks = remember(info.releaseNotes) {
-                                AppUpdater.parseLocalizedReleaseNotes(info.releaseNotes)
-                            }
-                            if (parsedBlocks.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 240.dp)
-                                        .verticalScroll(rememberScrollState())
-                                ) {
-                                    FormattedReleaseNotes(blocks = parsedBlocks)
-                                }
-                            } else {
-                                Text(
-                                    text = "Hay una actualización disponible para Rust Music en GitHub Releases.",
-                                    color = YtTextSecondary,
-                                    fontSize = 13.sp
-                                )
-                            }
-                        } else {
-                            Text(
-                                text = "Hay una actualización disponible para Rust Music en GitHub Releases.",
-                                color = YtTextSecondary,
-                                fontSize = 13.sp
-                            )
-                        }
-                        if (autoDownloading) {
-                            if (autoDownloadProgress >= 0f) {
-                                LinearProgressIndicator(
-                                    progress = { autoDownloadProgress },
-                                    color = com.ytmusic.rust.ui.theme.YtRed,
-                                    trackColor = Color.White.copy(alpha = 0.16f),
-                                    modifier = Modifier.fillMaxWidth().clip(CircleShape)
-                                )
-                            } else {
-                                LinearProgressIndicator(
-                                    color = com.ytmusic.rust.ui.theme.YtRed,
-                                    trackColor = Color.White.copy(alpha = 0.16f),
-                                    modifier = Modifier.fillMaxWidth().clip(CircleShape)
-                                )
-                            }
-                            if (autoDownloadDetail.isNotBlank()) {
-                                Text(autoDownloadDetail, color = YtTextSecondary, fontSize = 11.sp)
-                            }
-                        }
-                    }
-                },
+                title = "Nueva versión: ${info.tagName}",
                 confirmButton = {
                     Button(
                         enabled = !autoDownloading,
@@ -964,26 +1031,78 @@ fun YtMusicRoot(
                     }
                 },
                 dismissButton = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(
-                            enabled = !autoDownloading,
-                            onClick = {
-                                AppSettingsStore.update { it.copy(dismissedUpdateTag = info.tagName) }
-                                autoUpdateInfo = null
+                    TextButton(
+                        enabled = !autoDownloading,
+                        onClick = {
+                            AppSettingsStore.update {
+                                it.copy(
+                                    updateSnoozedTag = info.tagName,
+                                    updateSnoozedUntilMs = System.currentTimeMillis() + AppUpdater.REMIND_LATER_SNOOZE_MS
+                                )
                             }
-                        ) {
-                            Text("Omitir", color = YtTextSecondary, fontSize = 12.sp)
+                            autoUpdateInfo = null
                         }
-                        TextButton(
-                            enabled = !autoDownloading,
-                            onClick = { autoUpdateInfo = null }
-                        ) {
-                            Text("Luego", color = YtTextPrimary, fontSize = 12.sp)
-                        }
+                    ) {
+                        Text("Recordar más tarde", color = YtTextPrimary, fontSize = 12.5.sp)
                     }
                 }
-            )
+            ) {
+                if (info.releaseNotes.isNotBlank()) {
+                    val parsedBlocks = remember(info.releaseNotes) {
+                        AppUpdater.parseLocalizedReleaseNotes(info.releaseNotes)
+                    }
+                    if (parsedBlocks.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 240.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            FormattedReleaseNotes(blocks = parsedBlocks)
+                        }
+                    } else {
+                        Text(
+                            text = "Hay una actualización disponible para Rust Music en GitHub Releases.",
+                            color = YtTextSecondary,
+                            fontSize = 13.sp
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Hay una actualización disponible para Rust Music en GitHub Releases.",
+                        color = YtTextSecondary,
+                        fontSize = 13.sp
+                    )
+                }
+                if (autoDownloading) {
+                    if (autoDownloadProgress >= 0f) {
+                        LinearProgressIndicator(
+                            progress = { autoDownloadProgress },
+                            color = com.ytmusic.rust.ui.theme.YtRed,
+                            trackColor = Color.White.copy(alpha = 0.16f),
+                            modifier = Modifier.fillMaxWidth().clip(CircleShape)
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            color = com.ytmusic.rust.ui.theme.YtRed,
+                            trackColor = Color.White.copy(alpha = 0.16f),
+                            modifier = Modifier.fillMaxWidth().clip(CircleShape)
+                        )
+                    }
+                    if (autoDownloadDetail.isNotBlank()) {
+                        Text(autoDownloadDetail, color = YtTextSecondary, fontSize = 11.sp)
+                    }
+                }
+            }
         }
+
+        // Global In-Tree Track Action Sheet (3-dot menu for Home, Search, Library, Playlists, Albums, Artists)
+        AdaptiveTrackActionSheet(
+            request = activeTrackSheet,
+            hazeState = if (settings.liquidGlassEnabled) mainHazeState else null,
+            onDismiss = { activeTrackSheet = null }
+        )
+    }
     }
     }
 }

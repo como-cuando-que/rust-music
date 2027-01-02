@@ -81,16 +81,15 @@ Switch instantly between three distinct aesthetics from **Settings → Personali
   - **Real-time play history** (local + remote `FEmusic_history` reporting with `playback` / `watchtime` pings) keeping the latest played track at `#1`.
   - **Full remote playlist management:** create, add tracks, remove tracks, and delete your own Google playlists with confirmation.
 
-### 🔄 Built-in In-App Updater
-- Checks **GitHub Releases** using strict **SemVer** comparison (`v0.1.1 > v0.1.0`).
-- Configurable automatic check interval: **Daily**, **Weekly**, **Monthly**, or **Manual only** (*Settings → About*).
-- Downloads the APK with live progress percentage, guides you through the Android unknown-sources permission if needed, and launches the system installer in-place (preserving your session and settings).
+### 🔄 Built-in Automatic In-App Updater
+- Silently checks **GitHub Releases** every **12 hours** using strict **SemVer** comparison (`v0.5.0 > v0.4.0`) and conditional **HTTP `ETag`** caching (`304 Not Modified`) to avoid API rate limits.
+- Prompts automatically when a newer version is available with **Download** (live progress bar + in-place installer) or **Remind later** (24-hour snooze).
 
-### 📥 Offline Downloads & Smart Local Playlist
-- **Manual downloads enabled by default** for individual tracks, full albums, and playlists, stored permanently outside the LRU cache (`filesDir/downloads/`) for true offline playback with an `OFFLINE` quality badge.
-- **Optional automatic downloads** into an exclusive local-only playlist (**«Descargas»**, never uploaded to Google) with a configurable minimum limit of **50 tracks and up** (`50`–`500` presets or custom `≥ 50`).
-- **Unified quota logic:** manual downloads automatically join the exclusive playlist (and promote `AUTO` entries to `MANUAL`); raising the limit downloads only the remaining deficit (`max(0, limit - total)`).
-- **Flexible regeneration:** clear and rebuild the playlist on demand or on a schedule (*Never / Weekly / Biweekly / Monthly*), choosing whether to **keep your manual downloads** or **wipe the entire list**.
+### 📥 Complete Offline Downloads & Smart Local Playlist
+- **Full offline bundle:** downloads audio, HD cover art, synced/karaoke **lyrics** (`offline_lyrics` SQLite table), and **animated album covers** (direct AVC SDR `.mp4`) into dedicated storage (`filesDir/downloads/`) outside the LRU cache for true zero-network playback and an `OFFLINE` badge.
+- **Reactive offline Home mode:** when disconnected, *Home* shows an *Offline* indicator and renders your downloaded tracks in the same shelf layout (*4-Row List* / *Cards*), refreshing automatically when internet returns.
+- **Exclusive local playlist pinned first:** optional automatic downloads target a local-only playlist (**«Descargas»**, pinned at the top of *Library → Playlists* and never uploaded to Google) with a configurable minimum limit of **50 tracks and up** (`50`–`500` presets or custom `≥ 50`).
+- **Taste-driven selection & daily renewal:** pulls from your **Likes** and **most-played tracks**, with an optional **«Blend with recommendations»** toggle (off by default) and flexible regeneration schedules (*Never / Daily / Weekly / Biweekly / Monthly*) choosing whether to **keep your manual downloads** or **wipe the entire list**.
 
 ---
 
@@ -104,7 +103,7 @@ Switch instantly between three distinct aesthetics from **Settings → Personali
 
 1. Download the latest `RustMusic-vX.Y.Z.apk` from [**Releases**](https://github.com/como-cuando-que/rust-music/releases/latest).
 2. Install it on any **Android 8.0+** device (`arm64-v8a`, `armeabi-v7a`, or `x86_64` — universal APK).
-3. For future updates, simply open **Settings → About → Check for updates** inside the app (or let the automatic checker notify you).
+3. Future updates are detected automatically every 12 hours (with **Download** / **Remind later** prompts inside the app).
 
 ---
 

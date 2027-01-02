@@ -51,6 +51,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NorthWest
 import androidx.compose.material.icons.filled.PlayArrow
@@ -66,7 +67,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -100,10 +100,14 @@ import com.ytmusic.rust.data.AppScreenCache
 import com.ytmusic.rust.data.AppSettingsStore
 import com.ytmusic.rust.data.VisualStyle
 import com.ytmusic.rust.ui.components.AdaptiveFilterChip
+import com.ytmusic.rust.ui.components.AdaptivePullRefreshIndicator
 import com.ytmusic.rust.ui.components.CenteredLoading
 import com.ytmusic.rust.ui.components.ErrorStateBox
+import com.ytmusic.rust.ui.components.LocalTrackActionSheetLauncher
+import com.ytmusic.rust.ui.components.TrackActionSheetRequest
 import com.ytmusic.rust.ui.components.TrackRow
 import com.ytmusic.rust.ui.components.liquidGlass
+import com.ytmusic.rust.ui.components.offlineAwareCoverModel
 import com.ytmusic.rust.ui.components.toTrack
 import com.ytmusic.rust.ui.theme.LocalCoverPalette
 import com.ytmusic.rust.ui.theme.LocalPlayerSettings
@@ -1051,12 +1055,9 @@ fun SearchScreen(
                         },
                         state = pullState,
                         indicator = {
-                            PullToRefreshDefaults.Indicator(
+                            AdaptivePullRefreshIndicator(
                                 state = pullState,
-                                isRefreshing = isRefreshing,
-                                containerColor = YtSurfaceVariant,
-                                color = YtRed,
-                                modifier = Modifier.align(Alignment.TopCenter)
+                                isRefreshing = isRefreshing
                             )
                         },
                         modifier = Modifier.fillMaxSize()
@@ -1196,7 +1197,11 @@ fun SearchScreen(
                                                 onPlayNext = tr?.let { t -> { onPlayNext(t) } },
                                                 onAddToQueue = tr?.let { t -> { onAddToQueue(t) } },
                                                 onToggleLike = tr?.let { t -> { onToggleLike(t) } },
-                                                onAddToPlaylist = tr?.let { t -> { onAddToPlaylist(t) } }
+                                                onAddToPlaylist = tr?.let { t -> { onAddToPlaylist(t) } },
+                                                onDownload = tr?.let { t -> { onDownloadTrack(t) } },
+                                                onRemoveDownload = tr?.let { t -> { onRemoveDownload(t.videoId) } },
+                                                onOpenArtist = onOpenArtist,
+                                                onOpenAlbum = onOpenAlbum
                                             )
                                         } else if ((card.kind == ItemKind.SONG || card.kind == ItemKind.VIDEO) && tr != null) {
                                             TrackRow(
@@ -1251,10 +1256,15 @@ private fun SearchTopResultCard(
     onPlayNext: (() -> Unit)?,
     onAddToQueue: (() -> Unit)?,
     onToggleLike: (() -> Unit)?,
-    onAddToPlaylist: (() -> Unit)?
+    onAddToPlaylist: (() -> Unit)?,
+    onDownload: (() -> Unit)? = null,
+    onRemoveDownload: (() -> Unit)? = null,
+    onOpenArtist: ((String) -> Unit)? = null,
+    onOpenAlbum: ((String) -> Unit)? = null
 ) {
     val settings = LocalPlayerSettings.current
     val coverPalette = LocalCoverPalette.current
+    val sheetLauncher = LocalTrackActionSheetLauncher.current
     val isGlass = settings.visualStyle == VisualStyle.LIQUID_GLASS
     val isMatYou = settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null
     val isArtist = card.kind == ItemKind.ARTIST
@@ -1299,6 +1309,7 @@ private fun SearchTopResultCard(
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val topCoverModel = offlineAwareCoverModel(track?.videoId, card.thumbnailUrl)
         Box(
             modifier = Modifier
                 .size(72.dp)
@@ -1312,9 +1323,9 @@ private fun SearchTopResultCard(
                 .background(YtSurfaceVariant),
             contentAlignment = Alignment.Center
         ) {
-            if (!card.thumbnailUrl.isNullOrBlank()) {
+            if (topCoverModel != null && topCoverModel.toString().isNotBlank()) {
                 AsyncImage(
-                    model = card.thumbnailUrl,
+                    model = topCoverModel,
                     contentDescription = card.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1371,10 +1382,13 @@ private fun SearchTopResultCard(
         }
         Spacer(Modifier.width(8.dp))
         if (track != null && (card.kind == ItemKind.SONG || card.kind == ItemKind.VIDEO)) {
-            if (onAddToQueue != null && onPlayNext != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(YtRed)
                         .clickable(onClick = onClick),
@@ -1384,8 +1398,35 @@ private fun SearchTopResultCard(
                         imageVector = Icons.Filled.PlayArrow,
                         contentDescription = "Reproducir",
                         tint = if (isMatYou) coverPalette!!.onPrimary else Color.White,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(22.dp)
                     )
+                }
+                if (sheetLauncher != null) {
+                    IconButton(
+                        onClick = {
+                            sheetLauncher(
+                                TrackActionSheetRequest(
+                                    track = track,
+                                    onPlayNext = onPlayNext,
+                                    onAddToQueue = onAddToQueue,
+                                    onToggleLike = onToggleLike,
+                                    onAddToPlaylist = onAddToPlaylist,
+                                    onDownload = onDownload,
+                                    onRemoveDownload = onRemoveDownload,
+                                    onOpenArtist = onOpenArtist,
+                                    onOpenAlbum = onOpenAlbum
+                                )
+                            )
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = "Opciones",
+                            tint = YtTextSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         } else {

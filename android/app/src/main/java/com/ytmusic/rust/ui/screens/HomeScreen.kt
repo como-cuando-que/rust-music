@@ -10,7 +10,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,7 +33,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -39,10 +44,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,24 +60,33 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.ytmusic.rust.R
 import com.ytmusic.rust.data.AppScreenCache
 import com.ytmusic.rust.data.AppSettingsStore
 import com.ytmusic.rust.data.HomeShelfStyle
 import com.ytmusic.rust.data.PlayerSettings
+import com.ytmusic.rust.data.VisualStyle
+import com.ytmusic.rust.playback.TrackDownloadManager
 import com.ytmusic.rust.ui.components.AdaptiveFilterChip
+import com.ytmusic.rust.ui.components.AdaptivePullRefreshIndicator
 import com.ytmusic.rust.ui.components.CarouselCardItem
 import com.ytmusic.rust.ui.components.CenteredLoading
 import com.ytmusic.rust.ui.components.ErrorStateBox
 import com.ytmusic.rust.ui.components.HorizontalFourRowShelf
+import com.ytmusic.rust.ui.components.liquidGlass
 import com.ytmusic.rust.ui.components.toTrack
+import com.ytmusic.rust.ui.theme.LocalCoverPalette
 import com.ytmusic.rust.ui.theme.YtBlack
 import com.ytmusic.rust.ui.theme.YtRed
 import com.ytmusic.rust.ui.theme.YtSurfaceVariant
 import com.ytmusic.rust.ui.theme.YtTextPrimary
+import com.ytmusic.rust.ui.theme.YtTextSecondary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -191,9 +205,12 @@ fun HomeScreen(
     accountInfo: AccountInfo,
     authVersion: Int,
     currentVideoId: String?,
+    isOnline: Boolean = true,
     retapTick: Int = 0,
     onOpenAccount: () -> Unit,
     onPlayTrack: (Track) -> Unit,
+    onPlayTracks: (List<Track>, Int, Boolean) -> Unit = { list, idx, _ -> list.getOrNull(idx)?.let(onPlayTrack) },
+    onOpenDownloadsPlaylist: () -> Unit = {},
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onToggleLike: (Track) -> Unit,
@@ -380,16 +397,94 @@ fun HomeScreen(
     }
 
     val curTabState = tabListStates[selectedTab]
-    val shouldLoadMore by remember(selectedTab, curTabState) {
+    val downloadsMap by TrackDownloadManager.downloads.collectAsState()
+    val offlineTracks = remember(downloadsMap) {
+        downloadsMap.values
+            .filter { it.status == uniffi.ytmusic_core.DownloadStatus.COMPLETED }
+            .sortedByDescending { it.downloadedAt }
+            .map { it.track }
+    }
+    val manualOfflineTracks = remember(downloadsMap) {
+        downloadsMap.values
+            .filter {
+                it.status == uniffi.ytmusic_core.DownloadStatus.COMPLETED &&
+                    it.origin == uniffi.ytmusic_core.DownloadOrigin.MANUAL
+            }
+            .sortedByDescending { it.downloadedAt }
+            .map { it.track }
+    }
+    val autoOfflineTracks = remember(downloadsMap) {
+        downloadsMap.values
+            .filter {
+                it.status == uniffi.ytmusic_core.DownloadStatus.COMPLETED &&
+                    it.origin == uniffi.ytmusic_core.DownloadOrigin.AUTO
+            }
+            .sortedByDescending { it.downloadedAt }
+            .map { it.track }
+    }
+    val showOfflineMode = !isOnline || (errorMsg != null && offlineTracks.isNotEmpty())
+    var wasOffline by remember { mutableStateOf(!isOnline) }
+    LaunchedEffect(isOnline) {
+        if (!isOnline) {
+            wasOffline = true
+            isLoading = false
+            isRefreshing = false
+        } else if (wasOffline) {
+            wasOffline = false
+            loadAll(isPullRefresh = homeShelves.isNotEmpty())
+        }
+    }
+
+    val offlineShelves = remember(offlineTracks, manualOfflineTracks, autoOfflineTracks) {
+        if (offlineTracks.isEmpty()) emptyList()
+        else buildList {
+            if (manualOfflineTracks.isNotEmpty()) {
+                add(
+                    Shelf(
+                        title = "Tus descargas propias",
+                        items = manualOfflineTracks.map { it.toBrowseCard() },
+                        isList = false
+                    )
+                )
+            } else {
+                add(
+                    Shelf(
+                        title = "Descargadas recientemente",
+                        items = offlineTracks.take(15).map { it.toBrowseCard() },
+                        isList = false
+                    )
+                )
+            }
+            add(
+                Shelf(
+                    title = "Mezcla sin conexión",
+                    items = offlineTracks.take(24).map { it.toBrowseCard() },
+                    isList = true
+                )
+            )
+            if (autoOfflineTracks.isNotEmpty()) {
+                add(
+                    Shelf(
+                        title = "Selección automática offline",
+                        items = autoOfflineTracks.take(20).map { it.toBrowseCard() },
+                        isList = false
+                    )
+                )
+            }
+        }
+    }
+
+    val shouldLoadMore by remember(selectedTab, curTabState, showOfflineMode) {
         derivedStateOf {
+            if (showOfflineMode) return@derivedStateOf false
             if (selectedTab != 0 && selectedTab != 1) return@derivedStateOf false
             val total = curTabState.layoutInfo.totalItemsCount
             val last = curTabState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             total > 0 && last >= total - 3
         }
     }
-    LaunchedEffect(shouldLoadMore, AppScreenCache.homeContinuation) {
-        if (shouldLoadMore && !isLoadingMore && !isLoading && !AppScreenCache.homeContinuation.isNullOrBlank()) {
+    LaunchedEffect(shouldLoadMore, AppScreenCache.homeContinuation, showOfflineMode) {
+        if (!showOfflineMode && shouldLoadMore && !isLoadingMore && !isLoading && !AppScreenCache.homeContinuation.isNullOrBlank()) {
             loadMoreHome()
         }
     }
@@ -406,20 +501,11 @@ fun HomeScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(YtRed),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            Image(
+                painter = painterResource(id = R.drawable.ic_app_logo_full),
+                contentDescription = "Rust Music",
+                modifier = Modifier.size(32.dp)
+            )
             Spacer(Modifier.width(10.dp))
             Text(
                 text = "Rust Music",
@@ -468,7 +554,164 @@ fun HomeScreen(
 
         Spacer(Modifier.height(6.dp))
 
+        if (showOfflineMode) {
+            val coverPalette = LocalCoverPalette.current
+            val isMatYou = settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null
+            val bannerShape = androidx.compose.foundation.shape.RoundedCornerShape(if (isMatYou) 22.dp else 14.dp)
+            val bannerMod = when {
+                settings.visualStyle == VisualStyle.LIQUID_GLASS -> Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .liquidGlass(
+                        enabled = true,
+                        shape = bannerShape,
+                        hazeState = null,
+                        transparency = settings.liquidGlassTransparency,
+                        elevated = false,
+                        borderWidth = 0.85.dp
+                    )
+                isMatYou -> Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(bannerShape)
+                    .background(coverPalette!!.primaryContainer.copy(alpha = 0.58f))
+                    .border(1.dp, coverPalette.primaryAccent.copy(alpha = 0.28f), bannerShape)
+                else -> Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(bannerShape)
+                    .background(YtSurfaceVariant)
+            }
+            Row(
+                modifier = bannerMod
+                    .clickable(onClick = onOpenDownloadsPlaylist)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CloudOff,
+                    contentDescription = null,
+                    tint = if (isMatYou) coverPalette!!.primaryAccent else YtRed,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Sin conexión",
+                        color = YtTextPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (offlineTracks.isNotEmpty()) {
+                            "Mostrando ${offlineTracks.size} canciones descargadas • Se actualizará al reconectar"
+                        } else {
+                            "Descarga música para escucharla aquí sin internet"
+                        },
+                        color = YtTextSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (offlineTracks.isNotEmpty()) {
+                    IconButton(
+                        onClick = { onPlayTracks(offlineTracks, 0, true) },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Shuffle,
+                            contentDescription = "Aleatorio offline",
+                            tint = if (isMatYou) coverPalette!!.primaryAccent else YtTextPrimary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         when {
+            showOfflineMode -> {
+                if (offlineShelves.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No tienes canciones descargadas todavía.\nCuando vuelvas a conectarte, podrás descargar música para escucharla aquí sin conexión.",
+                            color = YtTextSecondary,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 184.dp, top = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        offlineShelves.forEachIndexed { sIdx, shelf ->
+                            val shelfKey = AppSettingsStore.normalizeShelfKey(shelf.title)
+                            val shelfStyle = settings.homeShelfStyles[shelfKey]
+                                ?: if (shelf.isList) HomeShelfStyle.LIST_4_ROWS else HomeShelfStyle.GRID_CARDS
+                            item(key = "off_hdr_$sIdx") {
+                                Text(
+                                    text = shelf.title,
+                                    color = YtTextPrimary,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .padding(horizontal = 16.dp)
+                                        .padding(top = if (sIdx == 0) 4.dp else 10.dp)
+                                )
+                            }
+                            item(key = "off_body_${sIdx}_${shelfStyle.name}") {
+                                if (shelfStyle == HomeShelfStyle.LIST_4_ROWS) {
+                                    HorizontalFourRowShelf(
+                                        items = shelf.items,
+                                        currentVideoId = currentVideoId,
+                                        onPlayTrack = { tr ->
+                                            val idx = offlineTracks.indexOfFirst { it.videoId == tr.videoId }.coerceAtLeast(0)
+                                            onPlayTracks(offlineTracks, idx, false)
+                                        },
+                                        onPlayNext = onPlayNext,
+                                        onAddToQueue = onAddToQueue,
+                                        onToggleLike = onToggleLike,
+                                        onAddToPlaylist = onAddToPlaylist,
+                                        onDownload = onDownloadTrack,
+                                        onRemoveDownload = onRemoveDownload,
+                                        onOpenArtist = onOpenArtist,
+                                        onCardClick = { card ->
+                                            val vid = card.videoId ?: return@HorizontalFourRowShelf
+                                            val idx = offlineTracks.indexOfFirst { it.videoId == vid }.coerceAtLeast(0)
+                                            onPlayTracks(offlineTracks, idx, false)
+                                        }
+                                    )
+                                } else {
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        itemsIndexed(
+                                            items = shelf.items,
+                                            key = { iIdx, card -> "off_c_${sIdx}_${iIdx}_${card.videoId ?: card.title}" }
+                                        ) { _, card ->
+                                            CarouselCardItem(
+                                                card = card,
+                                                onClick = {
+                                                    val vid = card.videoId ?: return@CarouselCardItem
+                                                    val idx = offlineTracks.indexOfFirst { it.videoId == vid }.coerceAtLeast(0)
+                                                    onPlayTracks(offlineTracks, idx, false)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             isLoading -> CenteredLoading()
             errorMsg != null -> ErrorStateBox(
                 message = errorMsg!!,
@@ -479,12 +722,9 @@ fun HomeScreen(
                 onRefresh = { loadAll(isPullRefresh = true) },
                 state = pullState,
                 indicator = {
-                    PullToRefreshDefaults.Indicator(
+                    AdaptivePullRefreshIndicator(
                         state = pullState,
-                        isRefreshing = isRefreshing,
-                        containerColor = YtSurfaceVariant,
-                        color = YtRed,
-                        modifier = Modifier.align(Alignment.TopCenter)
+                        isRefreshing = isRefreshing
                     )
                 },
                 modifier = Modifier.fillMaxSize()

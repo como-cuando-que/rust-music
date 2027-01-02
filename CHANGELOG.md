@@ -7,6 +7,26 @@ All notable changes to **Rust Music** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2027-01-02
+
+### Added
+- **Complete offline download bundle (audio + lyrics + cover + animated cover):** Downloading tracks (manual or automatic) now also saves synced/karaoke lyrics in SQLite (`offline_lyrics`) and the direct Apple Music AVC SDR `.mp4` motion artwork for true zero-network playback (`filesDir/downloads/animated/`).
+- **Reactive offline Home mode:** `NetworkMonitor` tracks validated connectivity in real time. When offline, *Home* displays an *Offline* status banner and renders downloaded tracks in the same shelf layout (*4-Row List* / *Cards*, using local cover art) with a continuous offline queue; when connectivity returns, *Home* refreshes automatically and `TrackDownloadManager` resumes pending downloads.
+- **Taste-driven auto-downloads & daily regeneration:** Auto-download now builds its playlist from your *Likes* and *most-played tracks* (`play_count DESC`), with an optional **«Blend with recommendations»** toggle (off by default) and a new **Daily** regeneration schedule (*Never / Daily / Weekly / Biweekly / Monthly*).
+- **Animated cover in MiniPlayer:** Displays the motion artwork inside the minimized player (local `.mp4` or cached/remote `.m3u8`) while guaranteeing only a single video decoder is active at a time between `MiniPlayer` and `FullPlayerScreen`.
+- **Automatic ETag-cached updater:** Removed manual update checks in favor of quiet automatic checks every 12 hours using conditional HTTP `If-None-Match` (`304 Not Modified`), prompting with **Download** or **Remind later** (24-hour snooze).
+
+### Changed
+- **Full in-tree visual cohesion (`Liquid Glass`, `Material You`, `Original`):** Replaced cross-window Material 3 `DropdownMenu`, `AlertDialog`, and `Dialog` surfaces with in-tree overlays sampling `mainHazeState` / `playerHazeState` live — covering every track 3-dot button (`⋮` across *Home*, *Search* including a new `⋮` button on *Top Result*, *Library*, *Playlists*, *Albums*, and *Artists*), the player `•••` and Shuffle/Repeat popovers, queue context/details dialogs, lyrics provider pickers, Settings dialogs/chips/sliders (`LiquidGlassSlider`), and adaptive `PullToRefresh` indicators.
+- **Adaptive queue swipe-action pills:** Redesigned *Remove*, *Play Next*, and *Toggle Like* swipe reveals plus drag-reorder state and active track tinting inside the player queue to match *Liquid Glass* (frosted capsules with luminous borders), *Material You Expressive* (`CircleShape` tonal-to-accent stadium pills), and *Original* themes.
+- **Updated launcher & brand icon:** Rebuilt `ic_launcher_background`, `ic_launcher_foreground`, `ic_launcher_monochrome` (Android 13+ themed icons), and `ic_app_logo_full` to match the repository's glossy gradient `assets/logo.svg` 1:1.
+- **Pinned «Descargas» playlist:** Now rendered first at the very top of *Library → Playlists*, above remote YouTube Music playlists.
+
+### Fixed
+- **Top black strip in Playlist/Album/Artist details:** Replaced the separate `Column` back-button row with a full-bleed `Box`, continuous cover-tinted atmospheric gradient starting at `y = 0`, and a floating adaptive back button.
+- **4-tab back-to-root navigation:** Tracks `activeTopLevelTab` across the `NavHost` back stack so tapping *Home*, *Search*, *Library*, or *Settings* while inside any nested detail screen cleanly pops back to that tab's root (and keeps the active tab highlighted in the navigation dock).
+- **Google account avatar in *Settings → Account & Data*:** Renders the user's profile picture in both the main Settings card and the Account detail card, preserves `=s256-c` on Google avatar URLs in `normalize_thumb_url`, and refreshes account metadata automatically when online (`refresh_account_info`).
+
 ## [0.4.0] - 2027-01-01
 
 ### Added

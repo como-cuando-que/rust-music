@@ -1,6 +1,7 @@
 package com.ytmusic.rust.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,7 +44,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,15 +65,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ytmusic.rust.data.AppScreenCache
+import com.ytmusic.rust.data.AppSettingsStore
 import com.ytmusic.rust.data.VisualStyle
 import com.ytmusic.rust.playback.TrackDownloadManager
 import com.ytmusic.rust.ui.components.AdaptiveActionButton
 import com.ytmusic.rust.ui.components.AdaptiveFilterChip
+import com.ytmusic.rust.ui.components.AdaptiveInTreeDialog
+import com.ytmusic.rust.ui.components.AdaptivePullRefreshIndicator
 import com.ytmusic.rust.ui.components.CenteredLoading
 import com.ytmusic.rust.ui.components.TrackRow
-import com.ytmusic.rust.ui.components.adaptiveDialogContainerColor
-import com.ytmusic.rust.ui.components.adaptiveDialogShape
 import com.ytmusic.rust.ui.components.liquidGlass
+import com.ytmusic.rust.ui.components.offlineAwareCoverModel
 import com.ytmusic.rust.ui.theme.LocalCoverPalette
 import com.ytmusic.rust.ui.theme.LocalPlayerSettings
 import com.ytmusic.rust.ui.theme.YtBlack
@@ -158,7 +160,16 @@ fun LibraryScreen(
                 val locLiked = runCatching { engine.getLikedTracks() }
                     .getOrDefault(emptyList())
                     .filterNot { it.videoId in unliked }
-                val locPls = runCatching { engine.getLocalPlaylists() }.getOrDefault(emptyList())
+                val curS = AppSettingsStore.current
+                val locPls = runCatching {
+                    val existing = engine.getLocalPlaylists()
+                    if ((curS.downloadsEnabled || curS.autoDownloadEnabled) && existing.none { it.isDownloadsPlaylist }) {
+                        engine.ensureDownloadsPlaylist()
+                        engine.getLocalPlaylists()
+                    } else {
+                        existing
+                    }
+                }.getOrDefault(emptyList())
                 val locHist = runCatching { engine.getPlayHistory(100u) }.getOrDefault(emptyList())
                 Triple(locLiked, locPls, locHist)
             }
@@ -432,12 +443,9 @@ fun LibraryScreen(
             onRefresh = { reload(isPullRefresh = true) },
             state = pullState,
             indicator = {
-                PullToRefreshDefaults.Indicator(
+                AdaptivePullRefreshIndicator(
                     state = pullState,
-                    isRefreshing = isRefreshing,
-                    containerColor = YtSurfaceVariant,
-                    color = YtRed,
-                    modifier = Modifier.align(Alignment.TopCenter)
+                    isRefreshing = isRefreshing
                 )
             },
             modifier = Modifier.weight(1f)
@@ -489,10 +497,130 @@ fun LibraryScreen(
                     }
                 }
                 1 -> {
-                    if (remotePlaylists.isEmpty() && playlists.isEmpty()) {
+                    val downloadsPl = playlists.firstOrNull { it.isDownloadsPlaylist }
+                    val otherLocalPlaylists = playlists.filterNot { it.isDownloadsPlaylist }
+                    val dlMap by TrackDownloadManager.downloads.collectAsState()
+                    if (downloadsPl == null && remotePlaylists.isEmpty() && otherLocalPlaylists.isEmpty()) {
                         EmptyHint("No tienes playlists todavía.\nPulsa + para crear una.")
                     } else {
                         LazyColumn(contentPadding = PaddingValues(bottom = 184.dp)) {
+                            if (downloadsPl != null) {
+                                item(key = "pinned_downloads_pl", contentType = "downloads_pl") {
+                                    val sizeMb = String.format(Locale.US, "%.1f", dlStats.totalSizeBytes / (1024f * 1024f))
+                                    val subText = dlSyncMessage
+                                        ?: "${downloadsPl.trackCount} canciones • ${dlStats.autoCount} auto · ${dlStats.manualCount} propias • $sizeMb MB"
+                                    val firstDlVid = dlMap.values.firstOrNull { it.status == uniffi.ytmusic_core.DownloadStatus.COMPLETED }?.track?.videoId
+                                    val coverModel = offlineAwareCoverModel(firstDlVid, downloadsPl.coverUrl)
+                                    val cardShape = RoundedCornerShape(if (isMatYou) 26.dp else 16.dp)
+                                    val dlCardMod = when {
+                                        settings.visualStyle == VisualStyle.LIQUID_GLASS -> Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                                            .liquidGlass(
+                                                enabled = true,
+                                                shape = cardShape,
+                                                hazeState = null,
+                                                transparency = settings.liquidGlassTransparency,
+                                                elevated = true,
+                                                borderWidth = 0.95.dp
+                                            )
+                                        isMatYou && coverPalette != null -> Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                                            .clip(cardShape)
+                                            .background(coverPalette.primaryContainer.copy(alpha = 0.62f))
+                                            .border(1.dp, coverPalette.primaryAccent.copy(alpha = 0.30f), cardShape)
+                                        else -> Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                                            .clip(cardShape)
+                                            .background(YtSurfaceVariant)
+                                    }
+                                    Row(
+                                        modifier = dlCardMod
+                                            .clickable { onOpenLocalPlaylist(downloadsPl.id) }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(if (isMatYou) 18.dp else 10.dp))
+                                                .background(YtRed.copy(alpha = 0.20f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (coverModel != null && coverModel.toString().isNotBlank()) {
+                                                AsyncImage(
+                                                    model = coverModel,
+                                                    contentDescription = downloadsPl.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Filled.DownloadDone,
+                                                    contentDescription = null,
+                                                    tint = if (isMatYou && coverPalette != null) coverPalette.primaryAccent else YtRed
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    downloadsPl.name,
+                                                    color = YtTextPrimary,
+                                                    fontSize = 16.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(YtRed.copy(alpha = 0.18f))
+                                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                                ) {
+                                                    Text(
+                                                        "OFFLINE",
+                                                        color = if (isMatYou && coverPalette != null) coverPalette.primaryAccent else YtRed,
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                subText,
+                                                color = if (dlSyncMessage != null) YtRed else YtTextSecondary,
+                                                fontSize = 12.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(
+                                            enabled = !isRegenerating,
+                                            onClick = { showRegenDialog = true }
+                                        ) {
+                                            if (isRegenerating) {
+                                                CircularProgressIndicator(
+                                                    color = YtRed,
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            } else {
+                                                Icon(
+                                                    Icons.Filled.Refresh,
+                                                    contentDescription = "Renovar lista de descargas",
+                                                    tint = if (isMatYou && coverPalette != null) coverPalette.primaryAccent else YtRed
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             if (remotePlaylists.isNotEmpty()) {
                                 item {
                                     Text(
@@ -567,7 +695,7 @@ fun LibraryScreen(
                                     }
                                 }
                             }
-                            if (playlists.isNotEmpty()) {
+                            if (otherLocalPlaylists.isNotEmpty()) {
                                 item {
                                     Text(
                                         text = "Playlists locales",
@@ -578,17 +706,10 @@ fun LibraryScreen(
                                     )
                                 }
                                 items(
-                                    items = playlists,
+                                    items = otherLocalPlaylists,
                                     key = { "lpl_${it.id}" },
                                     contentType = { "local_pl" }
                                 ) { pl ->
-                                    val isDlPl = pl.isDownloadsPlaylist
-                                    val sizeMb = String.format(Locale.US, "%.1f", dlStats.totalSizeBytes / (1024f * 1024f))
-                                    val subText = if (isDlPl) {
-                                        dlSyncMessage ?: "${pl.trackCount} canciones • ${dlStats.autoCount} auto · ${dlStats.manualCount} propias • $sizeMb MB"
-                                    } else {
-                                        "${pl.trackCount} canciones • Local"
-                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -600,10 +721,7 @@ fun LibraryScreen(
                                             modifier = Modifier
                                                 .size(56.dp)
                                                 .clip(RoundedCornerShape(if (isMatYou) 18.dp else 8.dp))
-                                                .background(
-                                                    if (isDlPl) Color(0xFF00BFA5).copy(alpha = 0.22f)
-                                                    else YtSurfaceVariant
-                                                ),
+                                                .background(YtSurfaceVariant),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             if (!pl.coverUrl.isNullOrBlank()) {
@@ -615,73 +733,32 @@ fun LibraryScreen(
                                                 )
                                             } else {
                                                 Icon(
-                                                    imageVector = if (isDlPl) Icons.Filled.DownloadDone else Icons.Filled.QueueMusic,
+                                                    imageVector = Icons.Filled.QueueMusic,
                                                     contentDescription = null,
-                                                    tint = if (isDlPl) Color(0xFF69F0AE) else YtTextSecondary
+                                                    tint = YtTextSecondary
                                                 )
                                             }
                                         }
                                         Spacer(Modifier.width(14.dp))
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Text(
-                                                    pl.name,
-                                                    color = YtTextPrimary,
-                                                    fontSize = 16.sp,
-                                                    fontWeight = if (isDlPl) FontWeight.SemiBold else FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                if (isDlPl) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(8.dp))
-                                                            .background(Color(0xFF69F0AE).copy(alpha = 0.16f))
-                                                            .padding(horizontal = 6.dp, vertical = 1.dp)
-                                                    ) {
-                                                        Text(
-                                                            "LOCAL",
-                                                            color = Color(0xFF69F0AE),
-                                                            fontSize = 9.5.sp,
-                                                            fontWeight = FontWeight.Bold
-                                                        )
-                                                    }
-                                                }
-                                            }
                                             Text(
-                                                subText,
-                                                color = if (isDlPl && dlSyncMessage != null) YtRed else YtTextSecondary,
+                                                pl.name,
+                                                color = YtTextPrimary,
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                "${pl.trackCount} canciones • Local",
+                                                color = YtTextSecondary,
                                                 fontSize = 12.5.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        if (isDlPl) {
-                                            IconButton(
-                                                enabled = !isRegenerating,
-                                                onClick = { showRegenDialog = true }
-                                            ) {
-                                                if (isRegenerating) {
-                                                    CircularProgressIndicator(
-                                                        color = Color(0xFF69F0AE),
-                                                        strokeWidth = 2.dp,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                } else {
-                                                    Icon(
-                                                        Icons.Filled.Refresh,
-                                                        contentDescription = "Renovar lista de descargas",
-                                                        tint = Color(0xFF69F0AE)
-                                                    )
-                                                }
-                                            }
-                                        } else {
-                                            IconButton(onClick = { localPlaylistToDelete = pl }) {
-                                                Icon(Icons.Filled.Delete, contentDescription = "Eliminar", tint = YtTextSecondary)
-                                            }
+                                        IconButton(onClick = { localPlaylistToDelete = pl }) {
+                                            Icon(Icons.Filled.Delete, contentDescription = "Eliminar", tint = YtTextSecondary)
                                         }
                                     }
                                 }
@@ -719,19 +796,18 @@ fun LibraryScreen(
         }
     }
 
+    val dialogSettings = LocalPlayerSettings.current
+    val dialogCoverPalette = LocalCoverPalette.current
+    val onAccent = if (dialogSettings.visualStyle == VisualStyle.MATERIAL_YOU) {
+        dialogCoverPalette?.onPrimary ?: Color(0xFF101218)
+    } else {
+        Color.White
+    }
+
     localPlaylistToDelete?.let { pl ->
-        AlertDialog(
+        AdaptiveInTreeDialog(
             onDismissRequest = { localPlaylistToDelete = null },
-            shape = adaptiveDialogShape(),
-            containerColor = adaptiveDialogContainerColor(),
-            title = { Text("Eliminar playlist local", color = YtTextPrimary) },
-            text = {
-                Text(
-                    "¿Quieres eliminar «${pl.name}» de tu biblioteca local? Esta acción no se puede deshacer.",
-                    color = YtTextSecondary,
-                    fontSize = 14.sp
-                )
-            },
+            title = "Eliminar playlist local",
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -741,80 +817,73 @@ fun LibraryScreen(
                             reload()
                         }
                     }
-                ) { Text("Eliminar", color = YtRed) }
+                ) { Text("Eliminar", color = Color(0xFFFF6E6E), fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 TextButton(onClick = { localPlaylistToDelete = null }) {
                     Text("Cancelar", color = YtTextSecondary)
                 }
             }
-        )
+        ) {
+            Text(
+                "¿Quieres eliminar «${pl.name}» de tu biblioteca local? Esta acción no se puede deshacer.",
+                color = YtTextSecondary,
+                fontSize = 14.sp
+            )
+        }
     }
 
     if (showRegenDialog) {
-        AlertDialog(
+        AdaptiveInTreeDialog(
             onDismissRequest = { showRegenDialog = false },
-            shape = adaptiveDialogShape(),
-            containerColor = adaptiveDialogContainerColor(),
-            title = { Text("Renovar lista de descargas", color = YtTextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Elige si quieres conservar tus descargas propias (${dlStats.manualCount}) o borrar toda la lista para generar una nueva.",
-                        color = YtTextSecondary,
-                        fontSize = 13.5.sp
-                    )
-                    Button(
-                        onClick = {
-                            showRegenDialog = false
-                            scope.launch {
-                                val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = false)
-                                onToast("Renovada: $removed auto eliminadas (descargas propias conservadas)")
-                                reload()
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00BFA5)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Conservar mis descargas propias", color = Color(0xFF091210), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            showRegenDialog = false
-                            scope.launch {
-                                val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = true)
-                                onToast("Lista borrada ($removed canciones) y regenerando nueva")
-                                reload()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Borrar todo (incluyendo propias)", color = YtRed, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    }
-                }
-            },
-            confirmButton = {},
+            title = "Renovar lista de descargas",
             dismissButton = {
                 TextButton(onClick = { showRegenDialog = false }) {
                     Text("Cancelar", color = YtTextSecondary)
                 }
             }
-        )
+        ) {
+            Text(
+                "Elige si quieres conservar tus descargas propias (${dlStats.manualCount}) o borrar toda la lista para generar una nueva.",
+                color = YtTextSecondary,
+                fontSize = 13.5.sp
+            )
+            Button(
+                onClick = {
+                    showRegenDialog = false
+                    scope.launch {
+                        val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = false)
+                        onToast("Renovada: $removed auto eliminadas (descargas propias conservadas)")
+                        reload()
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = YtRed, contentColor = onAccent),
+                shape = androidx.compose.foundation.shape.CircleShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Conservar mis descargas propias", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+            OutlinedButton(
+                onClick = {
+                    showRegenDialog = false
+                    scope.launch {
+                        val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = true)
+                        onToast("Lista borrada ($removed canciones) y regenerando nueva")
+                        reload()
+                    }
+                },
+                shape = androidx.compose.foundation.shape.CircleShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Borrar todo (incluyendo propias)", color = Color(0xFFFF6E6E), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+        }
     }
 
     playlistToDelete?.let { (pid, title) ->
-        AlertDialog(
+        AdaptiveInTreeDialog(
             onDismissRequest = { playlistToDelete = null },
-            shape = adaptiveDialogShape(),
-            containerColor = adaptiveDialogContainerColor(),
-            title = { Text("Eliminar playlist", color = YtTextPrimary) },
-            text = {
-                Text(
-                    "¿Quieres eliminar «$title» de tu cuenta de YouTube Music?",
-                    color = YtTextSecondary,
-                    fontSize = 14.sp
-                )
-            },
+            title = "Eliminar playlist",
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -826,49 +895,31 @@ fun LibraryScreen(
                             reload(isPullRefresh = true)
                         }
                     }
-                ) { Text("Eliminar", color = YtRed) }
+                ) { Text("Eliminar", color = Color(0xFFFF6E6E), fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 TextButton(onClick = { playlistToDelete = null }) {
                     Text("Cancelar", color = YtTextSecondary)
                 }
             }
-        )
+        ) {
+            Text(
+                "¿Quieres eliminar «$title» de tu cuenta de YouTube Music?",
+                color = YtTextSecondary,
+                fontSize = 14.sp
+            )
+        }
     }
 
     if (showCreateDialog) {
-        AlertDialog(
+        AdaptiveInTreeDialog(
             onDismissRequest = { showCreateDialog = false },
-            shape = adaptiveDialogShape(),
-            containerColor = adaptiveDialogContainerColor(),
-            title = { Text("Nueva playlist", color = YtTextPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = newPlaylistName,
-                        onValueChange = { newPlaylistName = it },
-                        label = { Text("Nombre") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (accountInfo.signedIn) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable { createOnGoogle = !createOnGoogle }
-                        ) {
-                            Checkbox(
-                                checked = createOnGoogle,
-                                onCheckedChange = { createOnGoogle = it },
-                                colors = CheckboxDefaults.colors(checkedColor = YtRed)
-                            )
-                            Text("Guardar en mi cuenta de Google", color = YtTextPrimary, fontSize = 14.sp)
-                        }
-                    }
-                }
-            },
+            title = "Nueva playlist",
             confirmButton = {
-                TextButton(
+                Button(
                     enabled = newPlaylistName.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = YtRed, contentColor = onAccent),
+                    shape = androidx.compose.foundation.shape.CircleShape,
                     onClick = {
                         val name = newPlaylistName.trim()
                         val useGoogle = createOnGoogle && accountInfo.signedIn
@@ -885,14 +936,35 @@ fun LibraryScreen(
                             reload()
                         }
                     }
-                ) { Text("Crear", color = YtRed) }
+                ) { Text("Crear", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 TextButton(onClick = { showCreateDialog = false }) {
                     Text("Cancelar", color = YtTextSecondary)
                 }
             }
-        )
+        ) {
+            OutlinedTextField(
+                value = newPlaylistName,
+                onValueChange = { newPlaylistName = it },
+                label = { Text("Nombre") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (accountInfo.signedIn) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { createOnGoogle = !createOnGoogle }
+                ) {
+                    Checkbox(
+                        checked = createOnGoogle,
+                        onCheckedChange = { createOnGoogle = it },
+                        colors = CheckboxDefaults.colors(checkedColor = YtRed, checkmarkColor = onAccent)
+                    )
+                    Text("Guardar en mi cuenta de Google", color = YtTextPrimary, fontSize = 14.sp)
+                }
+            }
+        }
     }
 }
 

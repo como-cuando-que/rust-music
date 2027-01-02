@@ -49,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,13 +59,15 @@ import coil.compose.AsyncImage
 import com.ytmusic.rust.data.VisualStyle
 import com.ytmusic.rust.playback.TrackDownloadManager
 import com.ytmusic.rust.ui.components.AdaptiveActionButton
+import com.ytmusic.rust.ui.components.AdaptiveInTreeDialog
 import com.ytmusic.rust.ui.components.CarouselCardItem
 import com.ytmusic.rust.ui.components.CenteredLoading
 import com.ytmusic.rust.ui.components.ErrorStateBox
 import com.ytmusic.rust.ui.components.TrackRow
-import com.ytmusic.rust.ui.components.adaptiveDialogContainerColor
-import com.ytmusic.rust.ui.components.adaptiveDialogShape
+import com.ytmusic.rust.ui.components.liquidGlass
+import com.ytmusic.rust.ui.components.offlineAwareCoverModel
 import com.ytmusic.rust.ui.components.toTrack
+import com.ytmusic.rust.ui.theme.CoverColorPalette
 import com.ytmusic.rust.ui.theme.LocalCoverPalette
 import com.ytmusic.rust.ui.theme.LocalPlayerSettings
 import com.ytmusic.rust.ui.theme.YtBlack
@@ -72,6 +75,7 @@ import com.ytmusic.rust.ui.theme.YtRed
 import com.ytmusic.rust.ui.theme.YtSurfaceVariant
 import com.ytmusic.rust.ui.theme.YtTextPrimary
 import com.ytmusic.rust.ui.theme.YtTextSecondary
+import com.ytmusic.rust.ui.theme.extractCoverPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -100,11 +104,13 @@ fun AlbumDetailScreen(
     onRemoveDownload: (String) -> Unit = {},
     onOpenArtist: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings = LocalPlayerSettings.current
     var album by remember { mutableStateOf<AlbumDetail?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var detailPalette by remember { mutableStateOf<CoverColorPalette?>(null) }
 
     fun load() {
         scope.launch {
@@ -117,17 +123,18 @@ fun AlbumDetailScreen(
     }
 
     LaunchedEffect(browseId) { load() }
+    LaunchedEffect(album?.thumbnailUrl) {
+        detailPalette = extractCoverPalette(context, album?.thumbnailUrl)
+    }
 
-    Column(modifier = Modifier.fillMaxSize().background(YtBlack)) {
-        IconButton(onClick = onBack, modifier = Modifier.padding(4.dp)) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás", tint = YtTextPrimary)
-        }
+    Box(modifier = Modifier.fillMaxSize().background(YtBlack)) {
+        DetailTopAuraBackdrop(auraColor = detailPalette?.primaryAccent)
         when {
-            isLoading -> CenteredLoading()
-            errorMsg != null -> ErrorStateBox(errorMsg!!, onRetry = { load() })
+            isLoading -> Box(Modifier.fillMaxSize().padding(top = 56.dp)) { CenteredLoading() }
+            errorMsg != null -> Box(Modifier.fillMaxSize().padding(top = 56.dp)) { ErrorStateBox(errorMsg!!, onRetry = { load() }) }
             album != null -> {
                 val a = album!!
-                LazyColumn(contentPadding = PaddingValues(bottom = 160.dp)) {
+                LazyColumn(contentPadding = PaddingValues(top = 52.dp, bottom = 160.dp)) {
                     item {
                         DetailHeader(
                             title = a.title,
@@ -166,6 +173,7 @@ fun AlbumDetailScreen(
                 }
             }
         }
+        DetailFloatingBackButton(onBack = onBack, modifier = Modifier.align(Alignment.TopStart))
     }
 }
 
@@ -187,10 +195,12 @@ fun ArtistDetailScreen(
     onOpenArtist: (String) -> Unit,
     onOpenPlaylist: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var artist by remember { mutableStateOf<ArtistDetail?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var detailPalette by remember { mutableStateOf<CoverColorPalette?>(null) }
 
     fun load() {
         scope.launch {
@@ -203,17 +213,18 @@ fun ArtistDetailScreen(
     }
 
     LaunchedEffect(browseId) { load() }
+    LaunchedEffect(artist?.thumbnailUrl) {
+        detailPalette = extractCoverPalette(context, artist?.thumbnailUrl)
+    }
 
-    Column(modifier = Modifier.fillMaxSize().background(YtBlack)) {
-        IconButton(onClick = onBack, modifier = Modifier.padding(4.dp)) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás", tint = YtTextPrimary)
-        }
+    Box(modifier = Modifier.fillMaxSize().background(YtBlack)) {
+        DetailTopAuraBackdrop(auraColor = detailPalette?.primaryAccent)
         when {
-            isLoading -> CenteredLoading()
-            errorMsg != null -> ErrorStateBox(errorMsg!!, onRetry = { load() })
+            isLoading -> Box(Modifier.fillMaxSize().padding(top = 56.dp)) { CenteredLoading() }
+            errorMsg != null -> Box(Modifier.fillMaxSize().padding(top = 56.dp)) { ErrorStateBox(errorMsg!!, onRetry = { load() }) }
             artist != null -> {
                 val ar = artist!!
-                LazyColumn(contentPadding = PaddingValues(bottom = 160.dp)) {
+                LazyColumn(contentPadding = PaddingValues(top = 52.dp, bottom = 160.dp)) {
                     item {
                         DetailHeader(
                             title = ar.name,
@@ -280,6 +291,7 @@ fun ArtistDetailScreen(
                 }
             }
         }
+        DetailFloatingBackButton(onBack = onBack, modifier = Modifier.align(Alignment.TopStart))
     }
 }
 
@@ -302,6 +314,7 @@ fun PlaylistDetailScreen(
     onOpenArtist: (String) -> Unit,
     onToast: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings = LocalPlayerSettings.current
     var playlist by remember { mutableStateOf<PlaylistDetail?>(null) }
@@ -309,6 +322,7 @@ fun PlaylistDetailScreen(
     var showRegenDialog by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var detailPalette by remember { mutableStateOf<CoverColorPalette?>(null) }
     val downloadsMap by TrackDownloadManager.downloads.collectAsState()
     val dlStats by TrackDownloadManager.stats.collectAsState()
     val dlSyncMsg by TrackDownloadManager.autoSyncMessage.collectAsState()
@@ -345,17 +359,24 @@ fun PlaylistDetailScreen(
             load()
         }
     }
+    LaunchedEffect(playlist?.thumbnailUrl) {
+        detailPalette = extractCoverPalette(context, playlist?.thumbnailUrl)
+    }
 
-    Column(modifier = Modifier.fillMaxSize().background(YtBlack)) {
-        IconButton(onClick = onBack, modifier = Modifier.padding(4.dp)) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás", tint = YtTextPrimary)
-        }
+    Box(modifier = Modifier.fillMaxSize().background(YtBlack)) {
+        DetailTopAuraBackdrop(auraColor = detailPalette?.primaryAccent)
         when {
-            isLoading -> CenteredLoading()
-            errorMsg != null -> ErrorStateBox(errorMsg!!, onRetry = { load() })
+            isLoading -> Box(Modifier.fillMaxSize().padding(top = 56.dp)) { CenteredLoading() }
+            errorMsg != null -> Box(Modifier.fillMaxSize().padding(top = 56.dp)) { ErrorStateBox(errorMsg!!, onRetry = { load() }) }
             playlist != null -> {
                 val p = playlist!!
-                LazyColumn(contentPadding = PaddingValues(bottom = 160.dp)) {
+                val firstTrackVid = p.tracks.firstOrNull()?.videoId
+                val headerCoverModel = if (isDownloadsPlaylist) {
+                    offlineAwareCoverModel(firstTrackVid, p.thumbnailUrl)
+                } else {
+                    p.thumbnailUrl
+                }
+                LazyColumn(contentPadding = PaddingValues(top = 52.dp, bottom = 160.dp)) {
                     item {
                         val sizeMb = String.format(Locale.US, "%.1f", dlStats.totalSizeBytes / (1024f * 1024f))
                         val headerSub = if (isDownloadsPlaylist) {
@@ -367,6 +388,7 @@ fun PlaylistDetailScreen(
                             title = p.title,
                             subtitle = headerSub,
                             thumbnailUrl = p.thumbnailUrl,
+                            coverModelOverride = headerCoverModel,
                             circular = false,
                             onPlayAll = { if (p.tracks.isNotEmpty()) onPlayTracks(p.tracks, 0, false) },
                             onShuffleAll = { if (p.tracks.isNotEmpty()) onPlayTracks(p.tracks, 0, true) },
@@ -433,56 +455,122 @@ fun PlaylistDetailScreen(
                 }
             }
         }
-    }
+        DetailFloatingBackButton(onBack = onBack, modifier = Modifier.align(Alignment.TopStart))
 
-    if (showRegenDialog) {
-        AlertDialog(
-            onDismissRequest = { showRegenDialog = false },
-            shape = adaptiveDialogShape(),
-            containerColor = adaptiveDialogContainerColor(),
-            title = { Text("Renovar lista de descargas", color = YtTextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Elige si quieres conservar tus descargas propias (${dlStats.manualCount}) o borrar toda la lista para generar una nueva.",
-                        color = YtTextSecondary,
-                        fontSize = 13.5.sp
-                    )
-                    Button(
-                        onClick = {
-                            showRegenDialog = false
-                            scope.launch {
-                                val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = false)
-                                onToast("Lista renovada ($removed auto eliminadas; propias intactas)")
-                                load()
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00BFA5)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Conservar mis descargas propias", color = Color(0xFF091210), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            showRegenDialog = false
-                            scope.launch {
-                                val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = true)
-                                onToast("Toda la lista borrada ($removed canciones)")
-                                load()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Borrar todo (incluyendo propias)", color = YtRed, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        if (showRegenDialog) {
+            val onAccent = if (settings.visualStyle == VisualStyle.MATERIAL_YOU) {
+                LocalCoverPalette.current?.onPrimary ?: Color(0xFF101218)
+            } else {
+                Color.White
+            }
+            AdaptiveInTreeDialog(
+                onDismissRequest = { showRegenDialog = false },
+                title = "Renovar lista de descargas",
+                dismissButton = {
+                    TextButton(onClick = { showRegenDialog = false }) {
+                        Text("Cancelar", color = YtTextSecondary)
                     }
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showRegenDialog = false }) {
-                    Text("Cancelar", color = YtTextSecondary)
+            ) {
+                Text(
+                    "Elige si quieres conservar tus descargas propias (${dlStats.manualCount}) o borrar toda la lista para generar una nueva.",
+                    color = YtTextSecondary,
+                    fontSize = 13.5.sp
+                )
+                Button(
+                    onClick = {
+                        showRegenDialog = false
+                        scope.launch {
+                            val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = false)
+                            onToast("Lista renovada ($removed auto eliminadas; propias intactas)")
+                            load()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = YtRed, contentColor = onAccent),
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Conservar mis descargas propias", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+                OutlinedButton(
+                    onClick = {
+                        showRegenDialog = false
+                        scope.launch {
+                            val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = true)
+                            onToast("Toda la lista borrada ($removed canciones)")
+                            load()
+                        }
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Borrar todo (incluyendo propias)", color = Color(0xFFFF6E6E), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DetailTopAuraBackdrop(auraColor: Color?) {
+    val coverPalette = LocalCoverPalette.current
+    val resolved = auraColor ?: coverPalette?.primaryAccent ?: YtRed
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(340.dp)
+            .background(
+                Brush.verticalGradient(
+                    0.0f to resolved.copy(alpha = 0.28f),
+                    0.45f to resolved.copy(alpha = 0.12f),
+                    0.80f to resolved.copy(alpha = 0.03f),
+                    1.0f to Color.Transparent
+                )
+            )
+    )
+}
+
+@Composable
+private fun DetailFloatingBackButton(
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val settings = LocalPlayerSettings.current
+    val coverPalette = LocalCoverPalette.current
+    val glass = settings.visualStyle == VisualStyle.LIQUID_GLASS
+    val isMatYou = settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null
+    val btnMod = when {
+        glass -> Modifier
+            .padding(10.dp)
+            .size(40.dp)
+            .liquidGlass(
+                enabled = true,
+                shape = CircleShape,
+                hazeState = null,
+                transparency = settings.liquidGlassTransparency,
+                elevated = true,
+                borderWidth = 0.85.dp
+            )
+        isMatYou -> Modifier
+            .padding(10.dp)
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(coverPalette!!.primaryContainer.copy(alpha = 0.72f))
+        else -> Modifier
+            .padding(10.dp)
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.34f))
+    }
+    Box(
+        modifier = modifier.then(btnMod).clickable(onClick = onBack),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = "Atrás",
+            tint = YtTextPrimary,
+            modifier = Modifier.size(21.dp)
         )
     }
 }
@@ -493,6 +581,7 @@ private fun DetailHeader(
     subtitle: String,
     thumbnailUrl: String?,
     circular: Boolean,
+    coverModelOverride: Any? = null,
     onSubtitleClick: (() -> Unit)? = null,
     onPlayAll: () -> Unit,
     onShuffleAll: () -> Unit,
@@ -500,26 +589,9 @@ private fun DetailHeader(
     onRegenerate: (() -> Unit)? = null
 ) {
     val settings = LocalPlayerSettings.current
-    val coverPalette = LocalCoverPalette.current
-    val headerBgMod = if (settings.visualStyle != VisualStyle.ORIGINAL) {
-        val auraColor = when {
-            settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null -> coverPalette.primaryAccent
-            else -> YtRed
-        }
-        Modifier.background(
-            Brush.verticalGradient(
-                0.0f to auraColor.copy(alpha = 0.14f),
-                0.65f to auraColor.copy(alpha = 0.04f),
-                1.0f to Color.Transparent
-            )
-        )
-    } else {
-        Modifier
-    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(headerBgMod)
             .padding(horizontal = 24.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -535,9 +607,10 @@ private fun DetailHeader(
                 .background(YtSurfaceVariant),
             contentAlignment = Alignment.Center
         ) {
-            if (!thumbnailUrl.isNullOrBlank()) {
+            val coverModel = coverModelOverride ?: thumbnailUrl
+            if (coverModel != null && coverModel.toString().isNotBlank()) {
                 AsyncImage(
-                    model = thumbnailUrl,
+                    model = coverModel,
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

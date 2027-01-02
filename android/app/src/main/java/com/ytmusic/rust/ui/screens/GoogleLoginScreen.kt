@@ -46,8 +46,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
-import com.ytmusic.rust.ui.components.adaptiveDialogContainerColor
-import com.ytmusic.rust.ui.components.adaptiveDialogShape
+import com.ytmusic.rust.data.VisualStyle
+import com.ytmusic.rust.ui.components.AdaptiveInTreeDialog
+import com.ytmusic.rust.ui.theme.LocalCoverPalette
+import com.ytmusic.rust.ui.theme.LocalPlayerSettings
 import com.ytmusic.rust.ui.theme.YtBlack
 import com.ytmusic.rust.ui.theme.YtRed
 import com.ytmusic.rust.ui.theme.YtSurface
@@ -237,11 +239,15 @@ fun AccountDialog(
     onSignInClick: () -> Unit,
     onSignOutClick: () -> Unit
 ) {
-    AlertDialog(
+    val settings = LocalPlayerSettings.current
+    val onAccent = if (settings.visualStyle == VisualStyle.MATERIAL_YOU) {
+        LocalCoverPalette.current?.onPrimary ?: Color(0xFF101218)
+    } else {
+        Color.White
+    }
+    AdaptiveInTreeDialog(
         onDismissRequest = onDismiss,
-        shape = adaptiveDialogShape(),
-        containerColor = adaptiveDialogContainerColor(),
-        title = {
+        leadingHeader = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (account.signedIn && !account.avatarUrl.isNullOrBlank()) {
                     AsyncImage(
@@ -249,7 +255,7 @@ fun AccountDialog(
                         contentDescription = account.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                     )
                 } else {
@@ -257,7 +263,7 @@ fun AccountDialog(
                         imageVector = Icons.Filled.AccountCircle,
                         contentDescription = null,
                         tint = if (account.signedIn) YtRed else YtTextSecondary,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(44.dp)
                     )
                 }
                 Spacer(Modifier.width(12.dp))
@@ -275,33 +281,13 @@ fun AccountDialog(
                 }
             }
         },
-        text = {
-            Text(
-                text = if (account.signedIn) {
-                    "Tu cuenta de YouTube Music está conectada. Se sincronizan tus recomendaciones, playlists, Me gusta e historial de reproducción."
-                } else {
-                    "Inicia sesión con Google para ver tus recomendaciones personalizadas, playlists, canciones con Me gusta y guardar tu historial en tu cuenta."
-                },
-                color = YtTextSecondary,
-                fontSize = 14.sp,
-                lineHeight = 20.sp
-            )
-        },
         confirmButton = {
-            if (account.signedIn) {
-                Button(
-                    onClick = onSignOutClick,
-                    colors = ButtonDefaults.buttonColors(containerColor = YtRed)
-                ) {
-                    Text("Cerrar sesión", color = Color.White)
-                }
-            } else {
-                Button(
-                    onClick = onSignInClick,
-                    colors = ButtonDefaults.buttonColors(containerColor = YtRed)
-                ) {
-                    Text("Iniciar sesión", color = Color.White)
-                }
+            Button(
+                onClick = if (account.signedIn) onSignOutClick else onSignInClick,
+                colors = ButtonDefaults.buttonColors(containerColor = YtRed, contentColor = onAccent),
+                shape = CircleShape
+            ) {
+                Text(if (account.signedIn) "Cerrar sesión" else "Iniciar sesión", fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
@@ -309,5 +295,16 @@ fun AccountDialog(
                 Text("Cerrar", color = YtTextSecondary)
             }
         }
-    )
+    ) {
+        Text(
+            text = if (account.signedIn) {
+                "Tu cuenta de YouTube Music está conectada. Se sincronizan tus recomendaciones, playlists, Me gusta e historial de reproducción."
+            } else {
+                "Inicia sesión con Google para ver tus recomendaciones personalizadas, playlists, canciones con Me gusta y guardar tu historial en tu cuenta."
+            },
+            color = YtTextSecondary,
+            fontSize = 14.sp,
+            lineHeight = 20.sp
+        )
+    }
 }

@@ -26,7 +26,13 @@ pub fn normalize_thumb_url(raw: &str) -> String {
     if url.contains("googleusercontent.com") || url.contains("ggpht.com") {
         if let Some(eq_idx) = url.rfind('=') {
             let suffix = &url[eq_idx + 1..];
-            if (suffix.starts_with('w') && suffix.contains("-h"))
+            let is_avatar_url = url.contains("googleusercontent.com/a/")
+                || url.contains("ggpht.com/a/")
+                || (suffix.starts_with('s') && suffix.contains("-c"));
+            if is_avatar_url {
+                url.truncate(eq_idx);
+                url.push_str("=s256-c");
+            } else if (suffix.starts_with('w') && suffix.contains("-h"))
                 || suffix.starts_with('s')
             {
                 url.truncate(eq_idx);
@@ -1692,6 +1698,14 @@ mod tests {
         assert_eq!(
             normalize_thumb_url("https://yt3.googleusercontent.com/xyz=w120-h120-l90-rj"),
             "https://yt3.googleusercontent.com/xyz=w544-h544-l90-rj"
+        );
+        assert_eq!(
+            normalize_thumb_url("https://lh3.googleusercontent.com/a/ACg8ocXYZ=s88-c-k-c0x00ffffff-no-rj"),
+            "https://lh3.googleusercontent.com/a/ACg8ocXYZ=s256-c"
+        );
+        assert_eq!(
+            normalize_thumb_url("https://yt3.ggpht.com/abc=s64-c-mo"),
+            "https://yt3.ggpht.com/abc=s256-c"
         );
         assert_eq!(
             normalize_thumb_url("https://i.ytimg.com/vi/abc/hqdefault.jpg"),

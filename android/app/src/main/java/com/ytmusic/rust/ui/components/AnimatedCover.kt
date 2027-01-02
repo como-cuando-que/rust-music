@@ -2,7 +2,9 @@ package com.ytmusic.rust.ui.components
 
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.net.Uri
 import android.view.TextureView
+import java.io.File
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -46,21 +48,22 @@ import androidx.media3.exoplayer.ExoPlayer
 @OptIn(UnstableApi::class)
 @Composable
 fun AnimatedAlbumCoverLayer(
-    hlsUrl: String?,
+    mediaSource: String?,
     isActive: Boolean,
     fadeBottomAppleStyle: Boolean,
+    maxVideoSizePx: Int = 1080,
     modifier: Modifier = Modifier
 ) {
-    if (hlsUrl.isNullOrBlank()) return
+    if (mediaSource.isNullOrBlank()) return
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var firstFrameRendered by remember(hlsUrl) { mutableStateOf(false) }
-    var videoWidth by remember(hlsUrl) { mutableIntStateOf(0) }
-    var videoHeight by remember(hlsUrl) { mutableIntStateOf(0) }
+    var firstFrameRendered by remember(mediaSource) { mutableStateOf(false) }
+    var videoWidth by remember(mediaSource) { mutableIntStateOf(0) }
+    var videoHeight by remember(mediaSource) { mutableIntStateOf(0) }
     var textureRef by remember { mutableStateOf<TextureView?>(null) }
 
-    val exoPlayer = remember(context) {
+    val exoPlayer = remember(context, maxVideoSizePx) {
         ExoPlayer.Builder(context.applicationContext)
             .build()
             .apply {
@@ -69,7 +72,7 @@ fun AnimatedAlbumCoverLayer(
                 setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus = */ false)
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
-                    .setMaxVideoSize(1080, 1440)
+                    .setMaxVideoSize(maxVideoSizePx, (maxVideoSizePx * 4) / 3)
                     .build()
             }
     }
@@ -116,12 +119,18 @@ fun AnimatedAlbumCoverLayer(
         }
     }
 
-    LaunchedEffect(hlsUrl) {
+    LaunchedEffect(mediaSource) {
         firstFrameRendered = false
-        val item = MediaItem.Builder()
-            .setUri(hlsUrl)
-            .setMimeType(MimeTypes.APPLICATION_M3U8)
-            .build()
+        val isLocal = mediaSource.startsWith("/") || mediaSource.startsWith("file://")
+        val item = if (isLocal) {
+            val uri = if (mediaSource.startsWith("/")) Uri.fromFile(File(mediaSource)) else Uri.parse(mediaSource)
+            MediaItem.fromUri(uri)
+        } else {
+            MediaItem.Builder()
+                .setUri(mediaSource)
+                .setMimeType(MimeTypes.APPLICATION_M3U8)
+                .build()
+        }
         exoPlayer.setMediaItem(item)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = isActive

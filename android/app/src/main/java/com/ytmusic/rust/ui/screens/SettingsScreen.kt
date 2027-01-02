@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -73,9 +74,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -111,13 +110,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import coil.compose.AsyncImage
 import com.ytmusic.rust.BuildConfig
+import com.ytmusic.rust.R
 import com.ytmusic.rust.data.ALL_LYRICS_PROVIDERS
 import com.ytmusic.rust.data.AppAccentColor
 import com.ytmusic.rust.data.AppBackgroundTheme
@@ -134,20 +136,15 @@ import com.ytmusic.rust.data.MiniPlayerButton
 import com.ytmusic.rust.data.PlayerSettings
 import com.ytmusic.rust.data.QueueSwipeAction
 import com.ytmusic.rust.data.ReleaseNoteBlock
-import com.ytmusic.rust.data.UpdateCheckInterval
-import com.ytmusic.rust.data.UpdateCheckResult
 import com.ytmusic.rust.data.VisualStyle
 import com.ytmusic.rust.data.formatCacheSizeMb
 import com.ytmusic.rust.playback.AudioCacheManager
 import com.ytmusic.rust.playback.TrackDownloadManager
+import com.ytmusic.rust.ui.components.AdaptiveFilterChip
+import com.ytmusic.rust.ui.components.AdaptiveInTreeDialog
 import com.ytmusic.rust.ui.components.BlurredAlbumBackdrop
 import com.ytmusic.rust.ui.components.FormattedReleaseNotes
 import com.ytmusic.rust.ui.components.LiquidGlassSlider
-import com.ytmusic.rust.ui.components.adaptiveDialogContainerColor
-import com.ytmusic.rust.ui.components.adaptiveDialogModifier
-import com.ytmusic.rust.ui.components.adaptiveDialogShape
-import com.ytmusic.rust.ui.components.adaptiveMenuContainerColor
-import com.ytmusic.rust.ui.components.adaptiveMenuShape
 import com.ytmusic.rust.ui.components.liquidGlass
 import com.ytmusic.rust.ui.theme.LocalCoverPalette
 import com.ytmusic.rust.ui.theme.YtBlack
@@ -188,8 +185,6 @@ fun SettingsScreen(
     var showApiKeys by remember { mutableStateOf(false) }
     var showPreferredMenu by remember { mutableStateOf(false) }
     var activeCategory by remember { mutableStateOf(AppScreenCache.activeSettingsCategory) }
-    var checkingUpdate by remember { mutableStateOf(false) }
-    var updateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
     var downloadingUpdate by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var downloadDetail by remember { mutableStateOf("") }
@@ -204,6 +199,7 @@ fun SettingsScreen(
     val dlStats by TrackDownloadManager.stats.collectAsState()
     val dlSyncMsg by TrackDownloadManager.autoSyncMessage.collectAsState()
     val isRegenerating by TrackDownloadManager.isRegenerating.collectAsState()
+    val pendingUpdateInfo by AppUpdater.pendingUpdate.collectAsState()
 
     fun openExternalUrl(url: String) {
         runCatching {
@@ -365,6 +361,7 @@ fun SettingsScreen(
                         summary = if (accountInfo.signedIn) (accountInfo.name ?: "Sesión activa") else "Sin sesión iniciada",
                         glass = glass,
                         settings = settings,
+                        avatarUrl = if (accountInfo.signedIn) accountInfo.avatarUrl else null,
                         onClick = { selectCategory("account") }
                     )
                 }
@@ -445,15 +442,10 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     VisualStyle.entries.forEach { st ->
-                        FilterChip(
+                        AdaptiveFilterChip(
                             selected = settings.visualStyle == st,
                             onClick = { AppSettingsStore.update { s -> s.copy(visualStyle = st) } },
-                            shape = chipShape,
-                            label = { Text(st.label, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YtRed,
-                                selectedLabelColor = chipSelectedLabel
-                            )
+                            label = st.label
                         )
                     }
                 }
@@ -763,15 +755,10 @@ fun SettingsScreen(
                 Text("Estilo de carátula", color = YtTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CoverStyle.entries.forEach { style ->
-                        FilterChip(
+                        AdaptiveFilterChip(
                             selected = settings.coverStyle == style,
                             onClick = { AppSettingsStore.update { s -> s.copy(coverStyle = style) } },
-                            shape = chipShape,
-                            label = { Text(style.label, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YtRed,
-                                selectedLabelColor = chipSelectedLabel
-                            )
+                            label = style.label
                         )
                     }
                 }
@@ -960,12 +947,11 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         availableButtons.forEach { btn ->
-                            FilterChip(
+                            AdaptiveFilterChip(
                                 selected = false,
                                 onClick = { AppSettingsStore.addMiniPlayerButton(btn)?.let(onToast) },
-                                shape = chipShape,
-                                leadingIcon = { Icon(Icons.Filled.Add, null, modifier = Modifier.size(15.dp)) },
-                                label = { Text(btn.label, fontSize = 12.sp) }
+                                label = btn.label,
+                                leadingIcon = Icons.Filled.Add
                             )
                         }
                     }
@@ -1079,15 +1065,10 @@ fun SettingsScreen(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             HomeShelfStyle.entries.forEach { st ->
-                                FilterChip(
+                                AdaptiveFilterChip(
                                     selected = curStyle == st,
                                     onClick = { AppSettingsStore.setHomeShelfStyle(shelfTitle, st) },
-                                    shape = chipShape,
-                                    label = { Text(st.label, fontSize = 11.5.sp) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = YtRed,
-                                        selectedLabelColor = chipSelectedLabel
-                                    )
+                                    label = st.label
                                 )
                             }
                         }
@@ -1119,15 +1100,10 @@ fun SettingsScreen(
                 Text("Tamaño de fuente", color = YtTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LyricsFontSize.entries.forEach { sz ->
-                        FilterChip(
+                        AdaptiveFilterChip(
                             selected = settings.lyricsFontSize == sz,
                             onClick = { AppSettingsStore.update { s -> s.copy(lyricsFontSize = sz) } },
-                            shape = chipShape,
-                            label = { Text(sz.label, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YtRed,
-                                selectedLabelColor = chipSelectedLabel
-                            )
+                            label = sz.label
                         )
                     }
                 }
@@ -1148,29 +1124,6 @@ fun SettingsScreen(
                             Text(label, color = YtTextSecondary, fontSize = 12.sp)
                         }
                         Icon(Icons.Filled.ExpandMore, null, tint = YtTextSecondary)
-                    }
-                    if (showPreferredMenu) DropdownMenu(
-                        expanded = true,
-                        onDismissRequest = { showPreferredMenu = false },
-                        shape = adaptiveMenuShape(),
-                        containerColor = adaptiveMenuContainerColor()
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Automático (prioridad)", color = if (settings.preferredLyricsProvider == null) YtRed else Color.White) },
-                            onClick = {
-                                AppSettingsStore.update { it.copy(preferredLyricsProvider = null) }
-                                showPreferredMenu = false
-                            }
-                        )
-                        ALL_LYRICS_PROVIDERS.forEach { prov ->
-                            DropdownMenuItem(
-                                text = { Text(prov.displayName, color = if (settings.preferredLyricsProvider == prov.id) YtRed else Color.White) },
-                                onClick = {
-                                    AppSettingsStore.update { it.copy(preferredLyricsProvider = prov.id) }
-                                    showPreferredMenu = false
-                                }
-                            )
-                        }
                     }
                 }
             }
@@ -1384,15 +1337,10 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     (0..5).forEach { count ->
-                        FilterChip(
+                        AdaptiveFilterChip(
                             selected = settings.preloadCount == count,
                             onClick = { AppSettingsStore.update { s -> s.copy(preloadCount = count) } },
-                            shape = chipShape,
-                            label = { Text(if (count == 0) "Ninguna" else "$count", fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YtRed,
-                                selectedLabelColor = chipSelectedLabel
-                            )
+                            label = if (count == 0) "Ninguna" else "$count"
                         )
                     }
                 }
@@ -1412,15 +1360,10 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     QueueSwipeAction.entries.forEach { action ->
-                        FilterChip(
+                        AdaptiveFilterChip(
                             selected = settings.queueSwipeLeftAction == action,
                             onClick = { AppSettingsStore.update { s -> s.copy(queueSwipeLeftAction = action) } },
-                            shape = chipShape,
-                            label = { Text(action.label, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YtRed,
-                                selectedLabelColor = chipSelectedLabel
-                            )
+                            label = action.label
                         )
                     }
                 }
@@ -1436,15 +1379,10 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     QueueSwipeAction.entries.forEach { action ->
-                        FilterChip(
+                        AdaptiveFilterChip(
                             selected = settings.queueSwipeRightAction == action,
                             onClick = { AppSettingsStore.update { s -> s.copy(queueSwipeRightAction = action) } },
-                            shape = chipShape,
-                            label = { Text(action.label, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YtRed,
-                                selectedLabelColor = chipSelectedLabel
-                            )
+                            label = action.label
                         )
                     }
                 }
@@ -1459,18 +1397,13 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     CACHE_SIZE_OPTIONS_MB.forEach { mb ->
-                        FilterChip(
+                        AdaptiveFilterChip(
                             selected = settings.maxCacheMb == mb,
                             onClick = {
                                 AppSettingsStore.update { s -> s.copy(maxCacheMb = mb) }
                                 onToast("Límite cambiado a ${formatCacheSizeMb(mb)} (se aplica al reiniciar la app)")
                             },
-                            shape = chipShape,
-                            label = { Text(formatCacheSizeMb(mb), fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YtRed,
-                                selectedLabelColor = chipSelectedLabel
-                            )
+                            label = formatCacheSizeMb(mb)
                         )
                     }
                 }
@@ -1527,13 +1460,13 @@ fun SettingsScreen(
                     HorizontalDivider(color = YtDivider)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            "Almacenamiento offline (fuera de caché LRU)",
+                            "Almacenamiento offline completo (fuera de caché LRU)",
                             color = YtTextPrimary,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            "${dlStats.completedCount}/${dlStats.totalCount} completadas • ${dlStats.autoCount} auto · ${dlStats.manualCount} propias • $sizeMb MB",
+                            "${dlStats.completedCount}/${dlStats.totalCount} completadas (audio + letras + carátula + animada) • ${dlStats.autoCount} auto · ${dlStats.manualCount} propias • $sizeMb MB",
                             color = YtTextSecondary,
                             fontSize = 12.sp
                         )
@@ -1558,11 +1491,24 @@ fun SettingsScreen(
                     if (!dlSyncMsg.isNullOrBlank()) {
                         Text(
                             text = dlSyncMsg!!,
-                            color = Color(0xFF69F0AE),
+                            color = if (isMatYou) LocalCoverPalette.current?.primaryAccent ?: YtRed else Color(0xFF69F0AE),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
                     }
+                    HorizontalDivider(color = YtDivider)
+                    ToggleRow(
+                        title = "Combinar con recomendaciones",
+                        subtitle = "Desactivado: usa solo tus Me gusta y más reproducidas. Activado: mezcla con recomendaciones afines para completar el límite.",
+                        checked = settings.autoDownloadIncludeRecommendations,
+                        onCheckedChange = { enabled ->
+                            AppSettingsStore.update { s -> s.copy(autoDownloadIncludeRecommendations = enabled) }
+                            if (settings.autoDownloadEnabled) {
+                                TrackDownloadManager.syncAutoDownloadsIfNeeded()
+                            }
+                            onToast(if (enabled) "Se combinarán con recomendaciones" else "Solo Me gusta y más reproducidas")
+                        }
+                    )
                     HorizontalDivider(color = YtDivider)
                     Text(
                         "Cantidad de canciones de la playlist (mínimo 50)",
@@ -1581,7 +1527,7 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         AUTO_DOWNLOAD_PRESET_LIMITS.forEach { limitVal ->
-                            FilterChip(
+                            AdaptiveFilterChip(
                                 selected = settings.autoDownloadLimit == limitVal,
                                 onClick = {
                                     AppSettingsStore.update { s -> s.copy(autoDownloadLimit = limitVal) }
@@ -1590,32 +1536,17 @@ fun SettingsScreen(
                                     }
                                     onToast("Límite actualizado a $limitVal canciones")
                                 },
-                                shape = chipShape,
-                                label = { Text("$limitVal", fontSize = 12.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = YtRed,
-                                    selectedLabelColor = chipSelectedLabel
-                                )
+                                label = "$limitVal"
                             )
                         }
                         val isCustom = settings.autoDownloadLimit !in AUTO_DOWNLOAD_PRESET_LIMITS
-                        FilterChip(
+                        AdaptiveFilterChip(
                             selected = isCustom,
                             onClick = {
                                 customLimitInput = settings.autoDownloadLimit.coerceAtLeast(50).toString()
                                 showCustomLimitDialog = true
                             },
-                            shape = chipShape,
-                            label = {
-                                Text(
-                                    if (isCustom) "${settings.autoDownloadLimit} (pers.)" else "Otro (≥50)",
-                                    fontSize = 12.sp
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YtRed,
-                                selectedLabelColor = chipSelectedLabel
-                            )
+                            label = if (isCustom) "${settings.autoDownloadLimit} (pers.)" else "Otro (≥50)"
                         )
                     }
                 }
@@ -1639,7 +1570,7 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         AutoDownloadRegenerateInterval.entries.forEach { interval ->
-                            FilterChip(
+                            AdaptiveFilterChip(
                                 selected = settings.autoDownloadRegenerateInterval == interval,
                                 onClick = {
                                     AppSettingsStore.update { s ->
@@ -1653,12 +1584,7 @@ fun SettingsScreen(
                                         )
                                     }
                                 },
-                                shape = chipShape,
-                                label = { Text(interval.label, fontSize = 12.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = YtRed,
-                                    selectedLabelColor = chipSelectedLabel
-                                )
+                                label = interval.label
                             )
                         }
                     }
@@ -1672,22 +1598,22 @@ fun SettingsScreen(
                     Button(
                         enabled = !isRegenerating,
                         onClick = { showRegenDialog = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853)),
-                        shape = if (isMatYou) CircleShape else RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = YtRed, contentColor = chipSelectedLabel),
+                        shape = if (isMatYou) CircleShape else RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         if (isRegenerating) {
                             CircularProgressIndicator(
-                                color = Color(0xFF07150C),
+                                color = chipSelectedLabel,
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("Renovando lista…", color = Color(0xFF07150C), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Renovando lista…", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         } else {
-                            Icon(Icons.Filled.DeleteOutline, null, tint = Color(0xFF07150C), modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.DeleteOutline, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Borrar y generar lista nueva ahora", color = Color(0xFF07150C), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Borrar y generar lista nueva ahora", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -1701,7 +1627,27 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Filled.Person, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    if (accountInfo.signedIn && !accountInfo.avatarUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = accountInfo.avatarUrl,
+                            contentDescription = accountInfo.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .border(1.2.dp, YtRed.copy(alpha = 0.55f), CircleShape)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.Person, null, tint = Color.White, modifier = Modifier.size(24.dp))
+                        }
+                    }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -1764,20 +1710,11 @@ fun SettingsScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(62.dp)
-                        .clip(CircleShape)
-                        .background(YtRed),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        tint = chipSelectedLabel,
-                        modifier = Modifier.size(34.dp)
-                    )
-                }
+                Image(
+                    painter = painterResource(id = R.drawable.ic_app_logo_full),
+                    contentDescription = "Rust Music",
+                    modifier = Modifier.size(68.dp)
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1818,6 +1755,14 @@ fun SettingsScreen(
         }
 
         item(key = "about_updater", contentType = "card_about_updater") {
+            val pending = pendingUpdateInfo
+            val lastCheckLabel = remember(settings.lastUpdateCheckMs) {
+                if (settings.lastUpdateCheckMs <= 0L) "Pendiente"
+                else {
+                    val sdf = java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+                    sdf.format(java.util.Date(settings.lastUpdateCheckMs))
+                }
+            }
             Column(modifier = cardMod, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
@@ -1828,220 +1773,138 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Actualizaciones",
+                        text = "Actualizaciones automáticas",
                         color = YtTextPrimary,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
 
-                when (val res = updateResult) {
-                    is UpdateCheckResult.UpToDate -> {
-                        Text(
-                            text = if (res.latestTag != null) {
-                                "Tienes la última versión (v${res.currentVersion})."
-                            } else {
-                                "No hay versiones publicadas más recientes que v${res.currentVersion}."
-                            },
-                            color = Color(0xFF69F0AE),
-                            fontSize = 12.5.sp
-                        )
-                    }
-                    is UpdateCheckResult.UpdateAvailable -> {
-                        val info = res.info
-                        Text(
-                            text = "Nueva versión disponible: ${info.tagName}",
-                            color = YtTextPrimary,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        if (info.releaseNotes.isNotBlank()) {
-                            val parsedBlocks = remember(info.releaseNotes) {
-                                AppUpdater.parseLocalizedReleaseNotes(info.releaseNotes)
-                            }
-                            if (parsedBlocks.isNotEmpty()) {
-                                FormattedReleaseNotes(
-                                    blocks = parsedBlocks,
-                                    maxBullets = 6
-                                )
-                            }
-                        }
-                        if (downloadingUpdate) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (downloadProgress >= 0f) {
-                                    LinearProgressIndicator(
-                                        progress = { downloadProgress },
-                                        color = YtRed,
-                                        trackColor = Color.White.copy(alpha = 0.16f),
-                                        modifier = Modifier.fillMaxWidth().clip(CircleShape)
-                                    )
-                                } else {
-                                    LinearProgressIndicator(
-                                        color = YtRed,
-                                        trackColor = Color.White.copy(alpha = 0.16f),
-                                        modifier = Modifier.fillMaxWidth().clip(CircleShape)
-                                    )
-                                }
-                                if (downloadDetail.isNotBlank()) {
-                                    Text(downloadDetail, color = YtTextSecondary, fontSize = 11.sp)
-                                }
-                            }
-                        } else if (downloadedApkFile != null && downloadedApkFile!!.exists()) {
-                            Button(
-                                onClick = {
-                                    val file = downloadedApkFile!!
-                                    if (!AppUpdater.canInstallPackages(context)) {
-                                        onToast("Activa «Permitir desde esta fuente» y vuelve para instalar")
-                                        AppUpdater.openUnknownSourcesSettings(context)
-                                    } else {
-                                        runCatching { AppUpdater.launchApkInstaller(context, file) }
-                                            .onFailure { onToast("No se pudo abrir el instalador: ${it.message}") }
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = YtRed,
-                                    contentColor = chipSelectedLabel
-                                ),
-                                shape = if (isMatYou) CircleShape else RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Filled.Download, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Instalar APK descargado", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        } else {
-                            Button(
-                                onClick = {
-                                    if (info.apkDownloadUrl.isNullOrBlank()) {
-                                        openExternalUrl(info.htmlUrl)
-                                        return@Button
-                                    }
-                                    downloadingUpdate = true
-                                    downloadProgress = 0f
-                                    downloadDetail = "Iniciando descarga…"
-                                    scope.launch {
-                                        val dl = AppUpdater.downloadApk(context, info) { frac, got, total ->
-                                            downloadProgress = frac
-                                            val gotMb = String.format(Locale.US, "%.1f", got / (1024f * 1024f))
-                                            downloadDetail = if (total > 0L) {
-                                                val totalMb = String.format(Locale.US, "%.1f", total / (1024f * 1024f))
-                                                val pct = (frac * 100f).roundToInt().coerceIn(0, 100)
-                                                "Descargando: $gotMb MB / $totalMb MB ($pct%)"
-                                            } else {
-                                                "Descargando: $gotMb MB…"
-                                            }
-                                        }
-                                        downloadingUpdate = false
-                                        dl.onSuccess { file ->
-                                            downloadedApkFile = file
-                                            if (!AppUpdater.canInstallPackages(context)) {
-                                                onToast("Activa «Permitir desde esta fuente» y vuelve para instalar")
-                                                AppUpdater.openUnknownSourcesSettings(context)
-                                            } else {
-                                                runCatching { AppUpdater.launchApkInstaller(context, file) }
-                                                    .onFailure { onToast("No se pudo abrir el instalador: ${it.message}") }
-                                            }
-                                        }.onFailure { err ->
-                                            onToast(err.message ?: "Error al descargar la actualización")
-                                        }
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = YtRed,
-                                    contentColor = chipSelectedLabel
-                                ),
-                                shape = if (isMatYou) CircleShape else RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Filled.Download, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    if (info.apkDownloadUrl != null) "Descargar e instalar ${info.tagName}" else "Ver en GitHub",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-                    is UpdateCheckResult.Error -> {
-                        Text(
-                            text = res.message,
-                            color = Color(0xFFFF8A80),
-                            fontSize = 12.sp
-                        )
-                    }
-                    null -> {
-                        Text(
-                            text = "Comprueba si existe una nueva versión publicada en GitHub Releases.",
-                            color = YtTextSecondary,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        if (checkingUpdate || downloadingUpdate) return@OutlinedButton
-                        checkingUpdate = true
-                        downloadedApkFile = null
-                        scope.launch {
-                            val res = AppUpdater.checkForUpdates()
-                            if (res is UpdateCheckResult.UpToDate || res is UpdateCheckResult.UpdateAvailable) {
-                                AppSettingsStore.update {
-                                    it.copy(
-                                        lastUpdateCheckMs = System.currentTimeMillis(),
-                                        dismissedUpdateTag = ""
-                                    )
-                                }
-                            }
-                            updateResult = res
-                            checkingUpdate = false
-                        }
-                    },
-                    enabled = !checkingUpdate && !downloadingUpdate,
-                    shape = if (isMatYou) CircleShape else RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (checkingUpdate) {
-                        CircularProgressIndicator(
-                            color = YtRed,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Comprobando…", color = YtTextPrimary, fontSize = 13.sp)
-                    } else {
-                        Text("Buscar actualizaciones", color = YtTextPrimary, fontSize = 13.sp)
-                    }
-                }
-                HorizontalDivider(color = YtDivider)
                 Text(
-                    text = "Comprobación automática",
-                    color = YtTextPrimary,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium
-                )
-                Text(
-                    text = "Frecuencia para buscar nuevas versiones al abrir la app",
+                    text = "Rust Music busca nuevas versiones automáticamente cada 12 horas usando caché ETag para no saturar GitHub y te avisa cuando hay una disponible.",
                     color = YtTextSecondary,
-                    fontSize = 11.sp
+                    fontSize = 12.sp,
+                    lineHeight = 16.5.sp
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    UpdateCheckInterval.entries.forEach { interval ->
-                        FilterChip(
-                            selected = settings.updateCheckInterval == interval,
-                            onClick = { AppSettingsStore.update { s -> s.copy(updateCheckInterval = interval) } },
-                            shape = chipShape,
-                            label = { Text(interval.label, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YtRed,
-                                selectedLabelColor = chipSelectedLabel
-                            )
-                        )
+                Text(
+                    text = "Versión instalada: v${BuildConfig.VERSION_NAME} • Última verificación: $lastCheckLabel",
+                    color = YtTextSecondary.copy(alpha = 0.85f),
+                    fontSize = 11.5.sp
+                )
+
+                if (pending != null) {
+                    HorizontalDivider(color = YtDivider)
+                    Text(
+                        text = "Nueva versión disponible: ${pending.tagName}",
+                        color = YtTextPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (pending.releaseNotes.isNotBlank()) {
+                        val parsedBlocks = remember(pending.releaseNotes) {
+                            AppUpdater.parseLocalizedReleaseNotes(pending.releaseNotes)
+                        }
+                        if (parsedBlocks.isNotEmpty()) {
+                            FormattedReleaseNotes(blocks = parsedBlocks, maxBullets = 5)
+                        }
                     }
+                    if (downloadingUpdate) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (downloadProgress >= 0f) {
+                                LinearProgressIndicator(
+                                    progress = { downloadProgress },
+                                    color = YtRed,
+                                    trackColor = Color.White.copy(alpha = 0.16f),
+                                    modifier = Modifier.fillMaxWidth().clip(CircleShape)
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    color = YtRed,
+                                    trackColor = Color.White.copy(alpha = 0.16f),
+                                    modifier = Modifier.fillMaxWidth().clip(CircleShape)
+                                )
+                            }
+                            if (downloadDetail.isNotBlank()) {
+                                Text(downloadDetail, color = YtTextSecondary, fontSize = 11.sp)
+                            }
+                        }
+                    } else if (downloadedApkFile != null && downloadedApkFile!!.exists()) {
+                        Button(
+                            onClick = {
+                                val file = downloadedApkFile!!
+                                if (!AppUpdater.canInstallPackages(context)) {
+                                    onToast("Activa «Permitir desde esta fuente» y vuelve para instalar")
+                                    AppUpdater.openUnknownSourcesSettings(context)
+                                } else {
+                                    runCatching { AppUpdater.launchApkInstaller(context, file) }
+                                        .onFailure { onToast("No se pudo abrir el instalador: ${it.message}") }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = YtRed, contentColor = chipSelectedLabel),
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Filled.Download, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Instalar APK descargado", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                if (pending.apkDownloadUrl.isNullOrBlank()) {
+                                    openExternalUrl(pending.htmlUrl)
+                                    return@Button
+                                }
+                                downloadingUpdate = true
+                                downloadProgress = 0f
+                                downloadDetail = "Iniciando descarga…"
+                                scope.launch {
+                                    val dl = AppUpdater.downloadApk(context, pending) { frac, got, total ->
+                                        downloadProgress = frac
+                                        val gotMb = String.format(Locale.US, "%.1f", got / (1024f * 1024f))
+                                        downloadDetail = if (total > 0L) {
+                                            val totalMb = String.format(Locale.US, "%.1f", total / (1024f * 1024f))
+                                            val pct = (frac * 100f).roundToInt().coerceIn(0, 100)
+                                            "Descargando: $gotMb MB / $totalMb MB ($pct%)"
+                                        } else {
+                                            "Descargando: $gotMb MB…"
+                                        }
+                                    }
+                                    downloadingUpdate = false
+                                    dl.onSuccess { file ->
+                                        downloadedApkFile = file
+                                        if (!AppUpdater.canInstallPackages(context)) {
+                                            onToast("Activa «Permitir desde esta fuente» y vuelve para instalar")
+                                            AppUpdater.openUnknownSourcesSettings(context)
+                                        } else {
+                                            runCatching { AppUpdater.launchApkInstaller(context, file) }
+                                                .onFailure { onToast("No se pudo abrir el instalador: ${it.message}") }
+                                        }
+                                    }.onFailure { err ->
+                                        onToast(err.message ?: "Error al descargar la actualización")
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = YtRed, contentColor = chipSelectedLabel),
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Filled.Download, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (pending.apkDownloadUrl != null) "Descargar ${pending.tagName}" else "Ver en GitHub",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "✓ Tu aplicación está al día.",
+                        color = if (isMatYou) LocalCoverPalette.current?.primaryAccent ?: Color(0xFF69F0AE) else Color(0xFF69F0AE),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
         }
@@ -2168,36 +2031,79 @@ fun SettingsScreen(
         }
     }
 
+    if (showPreferredMenu) {
+        AdaptiveInTreeDialog(
+            onDismissRequest = { showPreferredMenu = false },
+            title = "Fuente preferida de letras",
+            dismissButton = {
+                TextButton(onClick = { showPreferredMenu = false }) {
+                    Text("Cerrar", color = YtTextSecondary)
+                }
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (settings.preferredLyricsProvider == null) YtRed.copy(alpha = 0.16f) else Color.Transparent)
+                        .clickable {
+                            AppSettingsStore.update { it.copy(preferredLyricsProvider = null) }
+                            showPreferredMenu = false
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Automático (por prioridad)",
+                        color = if (settings.preferredLyricsProvider == null) YtRed else YtTextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                ALL_LYRICS_PROVIDERS.forEach { prov ->
+                    val selected = settings.preferredLyricsProvider == prov.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (selected) YtRed.copy(alpha = 0.16f) else Color.Transparent)
+                            .clickable {
+                                AppSettingsStore.update { it.copy(preferredLyricsProvider = prov.id) }
+                                showPreferredMenu = false
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            prov.displayName,
+                            color = if (selected) YtRed else YtTextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     if (showCustomLimitDialog) {
         val parsedVal = customLimitInput.trim().toIntOrNull()
         val isValid = parsedVal != null && parsedVal >= 50
-        AlertDialog(
+        AdaptiveInTreeDialog(
             onDismissRequest = { showCustomLimitDialog = false },
-            shape = adaptiveDialogShape(),
-            containerColor = adaptiveDialogContainerColor(),
-            title = { Text("Límite personalizado", color = YtTextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Introduce la cantidad de canciones para la playlist local automática (mínimo 50).",
-                        color = YtTextSecondary,
-                        fontSize = 13.sp
-                    )
-                    OutlinedTextField(
-                        value = customLimitInput,
-                        onValueChange = { next ->
-                            customLimitInput = next.filter { it.isDigit() }.take(4)
-                        },
-                        label = { Text("Cantidad (≥ 50)") },
-                        singleLine = true,
-                        isError = customLimitInput.isNotEmpty() && !isValid,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
+            title = "Límite personalizado",
             confirmButton = {
-                TextButton(
+                Button(
                     enabled = isValid,
+                    colors = ButtonDefaults.buttonColors(containerColor = YtRed, contentColor = chipSelectedLabel),
+                    shape = CircleShape,
                     onClick = {
                         val safeLimit = (parsedVal ?: 50).coerceAtLeast(50)
                         AppSettingsStore.update { s -> s.copy(autoDownloadLimit = safeLimit) }
@@ -2207,76 +2113,83 @@ fun SettingsScreen(
                         showCustomLimitDialog = false
                         onToast("Límite actualizado a $safeLimit canciones")
                     }
-                ) { Text("Aplicar", color = YtRed) }
+                ) { Text("Aplicar", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 TextButton(onClick = { showCustomLimitDialog = false }) {
                     Text("Cancelar", color = YtTextSecondary)
                 }
             }
-        )
+        ) {
+            Text(
+                "Introduce la cantidad de canciones para la playlist local automática (mínimo 50).",
+                color = YtTextSecondary,
+                fontSize = 13.sp
+            )
+            OutlinedTextField(
+                value = customLimitInput,
+                onValueChange = { next ->
+                    customLimitInput = next.filter { it.isDigit() }.take(4)
+                },
+                label = { Text("Cantidad (≥ 50)") },
+                singleLine = true,
+                isError = customLimitInput.isNotEmpty() && !isValid,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 
     if (showRegenDialog) {
-        AlertDialog(
+        AdaptiveInTreeDialog(
             onDismissRequest = { showRegenDialog = false },
-            shape = adaptiveDialogShape(),
-            containerColor = adaptiveDialogContainerColor(),
-            title = { Text("Borrar y generar lista nueva", color = YtTextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Actualmente tienes ${dlStats.autoCount} canciones automáticas y ${dlStats.manualCount} descargas propias. ¿Quieres conservar tus descargas propias?",
-                        color = YtTextSecondary,
-                        fontSize = 13.5.sp
-                    )
-                    Button(
-                        onClick = {
-                            showRegenDialog = false
-                            scope.launch {
-                                val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = false)
-                                onToast("Renovada: $removed auto borradas (propias conservadas)")
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Sin afectar mis descargas propias", color = Color(0xFF07150C), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            showRegenDialog = false
-                            scope.launch {
-                                val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = true)
-                                onToast("Lista borrada ($removed canciones) y generando nueva")
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Borrar toda la lista (incluir propias)", color = YtRed, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    }
-                }
-            },
-            confirmButton = {},
+            title = "Borrar y generar lista nueva",
             dismissButton = {
                 TextButton(onClick = { showRegenDialog = false }) {
                     Text("Cancelar", color = YtTextSecondary)
                 }
             }
-        )
+        ) {
+            Text(
+                "Actualmente tienes ${dlStats.autoCount} canciones automáticas y ${dlStats.manualCount} descargas propias. ¿Quieres conservar tus descargas propias?",
+                color = YtTextSecondary,
+                fontSize = 13.5.sp
+            )
+            Button(
+                onClick = {
+                    showRegenDialog = false
+                    scope.launch {
+                        val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = false)
+                        onToast("Renovada: $removed auto borradas (propias conservadas)")
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = YtRed, contentColor = chipSelectedLabel),
+                shape = CircleShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Sin afectar mis descargas propias", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+            OutlinedButton(
+                onClick = {
+                    showRegenDialog = false
+                    scope.launch {
+                        val removed = TrackDownloadManager.regenerateAutoPlaylist(includeManual = true)
+                        onToast("Lista borrada ($removed canciones) y generando nueva")
+                    }
+                },
+                shape = CircleShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Borrar toda la lista (incluir propias)", color = Color(0xFFFF6E6E), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+        }
     }
 
     if (showVersionChangelog) {
         val currentTag = "v${BuildConfig.VERSION_NAME}"
         val tagReleaseUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/tag/$currentTag"
-        Dialog(onDismissRequest = { showVersionChangelog = false }) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(adaptiveDialogModifier())
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+        AdaptiveInTreeDialog(
+            onDismissRequest = { showVersionChangelog = false },
+            leadingHeader = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2301,80 +2214,74 @@ fun SettingsScreen(
                         )
                     }
                 }
-                HorizontalDivider(color = YtDivider)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 380.dp)
-                ) {
-                    if (loadingVersionChangelog) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                color = YtRed,
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Text(
-                                text = "Cargando notas de $currentTag…",
-                                color = YtTextSecondary,
-                                fontSize = 12.5.sp
-                            )
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (versionChangelogBlocks.isNotEmpty()) {
-                                FormattedReleaseNotes(blocks = versionChangelogBlocks)
-                            } else {
-                                Text(
-                                    text = "No hay notas disponibles para esta versión.",
-                                    color = YtTextSecondary,
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 18.sp
-                                )
-                            }
-                            if (!versionChangelogIsRemote) {
-                                Text(
-                                    text = "Mostrando notas integradas sin conexión.",
-                                    color = YtTextSecondary,
-                                    fontSize = 11.sp
-                                )
-                            }
-                        }
-                    }
+            },
+            dismissButton = {
+                TextButton(onClick = { openExternalUrl(tagReleaseUrl) }) {
+                    Text("Ver en GitHub", color = YtTextSecondary, fontSize = 12.5.sp)
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showVersionChangelog = false },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = YtRed,
+                        contentColor = chipSelectedLabel
+                    ),
+                    shape = CircleShape
                 ) {
-                    TextButton(onClick = { openExternalUrl(tagReleaseUrl) }) {
-                        Text("Ver en GitHub", color = YtTextSecondary, fontSize = 12.5.sp)
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    Button(
-                        onClick = { showVersionChangelog = false },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = YtRed,
-                            contentColor = if (settings.visualStyle == VisualStyle.MATERIAL_YOU) {
-                                LocalCoverPalette.current?.onPrimary ?: Color(0xFF101218)
-                            } else {
-                                Color.White
-                            }
-                        ),
-                        shape = CircleShape
+                    Text("Cerrar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        ) {
+            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp, max = 380.dp)
+            ) {
+                if (loadingVersionChangelog) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("Cerrar", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        CircularProgressIndicator(
+                            color = YtRed,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = "Cargando notas de $currentTag…",
+                            color = YtTextSecondary,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (versionChangelogBlocks.isNotEmpty()) {
+                            FormattedReleaseNotes(blocks = versionChangelogBlocks)
+                        } else {
+                            Text(
+                                text = "No hay notas disponibles para esta versión.",
+                                color = YtTextSecondary,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp
+                            )
+                        }
+                        if (!versionChangelogIsRemote) {
+                            Text(
+                                text = "Mostrando notas integradas sin conexión.",
+                                color = YtTextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
                     }
                 }
             }
@@ -2436,6 +2343,12 @@ private fun SliderBlock(
     defaultValue: Float? = null,
     onReset: (() -> Unit)? = null
 ) {
+    val settings = com.ytmusic.rust.ui.theme.LocalPlayerSettings.current
+    val coverPalette = LocalCoverPalette.current
+    val glass = settings.liquidGlassEnabled
+    val isMatYou = settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val norm = ((value - valueRange.start) / span).coerceIn(0f, 1f)
     Column {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2445,7 +2358,7 @@ private fun SliderBlock(
             Spacer(Modifier.width(8.dp))
             Text(valueText, color = YtTextSecondary, fontSize = 12.sp)
             if (defaultValue != null && onReset != null) {
-                val threshold = ((valueRange.endInclusive - valueRange.start) * 0.008f).coerceAtLeast(0.005f)
+                val threshold = (span * 0.008f).coerceAtLeast(0.005f)
                 val isModified = abs(value - defaultValue) > threshold
                 Spacer(Modifier.width(6.dp))
                 Box(
@@ -2467,15 +2380,17 @@ private fun SliderBlock(
         if (subtitle != null) {
             Text(subtitle, color = YtTextSecondary, fontSize = 11.sp)
         }
-        Slider(
-            value = value,
-            onValueChange = onValueChange,
-            valueRange = valueRange,
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = YtRed,
-                inactiveTrackColor = Color.White.copy(alpha = 0.2f)
-            )
+        Spacer(Modifier.height(4.dp))
+        LiquidGlassSlider(
+            value = norm,
+            onValueChange = { f ->
+                onValueChange(valueRange.start + f.coerceIn(0f, 1f) * span)
+            },
+            glassEnabled = glass,
+            transparency = settings.liquidGlassTransparency,
+            accentColor = if (isMatYou) coverPalette!!.primaryAccent else YtRed,
+            expressiveM3 = isMatYou,
+            inactiveTrackColor = if (isMatYou) coverPalette!!.primaryContainer.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.20f)
         )
     }
 }
@@ -2497,6 +2412,7 @@ private fun SettingsGroupCard(
     summary: String,
     glass: Boolean,
     settings: PlayerSettings,
+    avatarUrl: String? = null,
     onClick: () -> Unit
 ) {
     val isMatYou = settings.visualStyle == VisualStyle.MATERIAL_YOU
@@ -2516,14 +2432,26 @@ private fun SettingsGroupCard(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(if (isMatYou) CircleShape else RoundedCornerShape(11.dp))
-                .background(iconBg.copy(alpha = 0.22f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = iconBg, modifier = Modifier.size(21.dp))
+        if (!avatarUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = avatarUrl,
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .border(1.dp, iconBg.copy(alpha = 0.45f), CircleShape)
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(if (isMatYou) CircleShape else RoundedCornerShape(11.dp))
+                    .background(iconBg.copy(alpha = 0.22f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = iconBg, modifier = Modifier.size(21.dp))
+            }
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -2558,6 +2486,12 @@ private fun ToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val settings = com.ytmusic.rust.ui.theme.LocalPlayerSettings.current
+    val thumbOn = if (settings.visualStyle == VisualStyle.MATERIAL_YOU) {
+        LocalCoverPalette.current?.onPrimary ?: Color(0xFF101218)
+    } else {
+        Color.White
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -2569,7 +2503,10 @@ private fun ToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedTrackColor = YtRed)
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = YtRed,
+                checkedThumbColor = thumbOn
+            )
         )
     }
 }

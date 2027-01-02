@@ -1,18 +1,34 @@
 package com.ytmusic.rust.ui.components
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,8 +36,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -43,19 +61,26 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import dev.chrisbanes.haze.HazeState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -95,6 +120,30 @@ import uniffi.ytmusic_core.DownloadStatus
 import uniffi.ytmusic_core.ItemKind
 import uniffi.ytmusic_core.LocalPlaylist
 import uniffi.ytmusic_core.Track
+
+fun offlineAwareCoverModel(videoId: String?, remoteUrl: String?): Any? {
+    if (!videoId.isNullOrBlank()) {
+        val local = TrackDownloadManager.getCompletedCoverFile(videoId)
+        if (local != null) return local
+    }
+    return remoteUrl
+}
+
+data class TrackActionSheetRequest(
+    val track: Track,
+    val onPlayNext: (() -> Unit)? = null,
+    val onAddToQueue: (() -> Unit)? = null,
+    val onToggleLike: (() -> Unit)? = null,
+    val onAddToPlaylist: (() -> Unit)? = null,
+    val onDownload: (() -> Unit)? = null,
+    val onRemoveDownload: (() -> Unit)? = null,
+    val onOpenArtist: ((String) -> Unit)? = null,
+    val onOpenAlbum: ((String) -> Unit)? = null,
+    val onRemove: (() -> Unit)? = null
+)
+
+val LocalMainHazeState = compositionLocalOf<HazeState?> { null }
+val LocalTrackActionSheetLauncher = compositionLocalOf<((TrackActionSheetRequest) -> Unit)?> { null }
 
 private val NON_ARTIST_SUBTITLE_LABELS = setOf(
     "canción", "cancion", "song",
@@ -181,6 +230,7 @@ fun TrackRow(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val settings = LocalPlayerSettings.current
+    val sheetLauncher = LocalTrackActionSheetLauncher.current
     val downloadsMap by TrackDownloadManager.downloads.collectAsState()
     val dlInfo = downloadsMap[track.videoId]
     val activeProgressMap by TrackDownloadManager.activeProgress.collectAsState()
@@ -210,11 +260,12 @@ fun TrackRow(
                     .background(YtSurfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
-                if (!track.thumbnailUrl.isNullOrBlank()) {
+                val coverModel = offlineAwareCoverModel(track.videoId, track.thumbnailUrl)
+                if (coverModel != null) {
                     val ctx = LocalContext.current
-                    val thumbReq = remember(track.thumbnailUrl) {
+                    val thumbReq = remember(coverModel) {
                         ImageRequest.Builder(ctx)
-                            .data(track.thumbnailUrl)
+                            .data(coverModel)
                             .size(180, 180)
                             .crossfade(false)
                             .build()
@@ -309,7 +360,28 @@ fun TrackRow(
         }
 
         Box {
-            IconButton(onClick = { menuExpanded = true }) {
+            IconButton(
+                onClick = {
+                    if (sheetLauncher != null) {
+                        sheetLauncher(
+                            TrackActionSheetRequest(
+                                track = track,
+                                onPlayNext = onPlayNext,
+                                onAddToQueue = onAddToQueue,
+                                onToggleLike = onToggleLike,
+                                onAddToPlaylist = onAddToPlaylist,
+                                onDownload = onDownload,
+                                onRemoveDownload = onRemoveDownload,
+                                onOpenArtist = onOpenArtist,
+                                onOpenAlbum = onOpenAlbum,
+                                onRemove = onRemove
+                            )
+                        )
+                    } else {
+                        menuExpanded = true
+                    }
+                }
+            ) {
                 Icon(
                     imageVector = Icons.Filled.MoreVert,
                     contentDescription = "Opciones",
@@ -320,7 +392,8 @@ fun TrackRow(
                 expanded = true,
                 onDismissRequest = { menuExpanded = false },
                 shape = adaptiveMenuShape(),
-                containerColor = adaptiveMenuContainerColor()
+                containerColor = adaptiveMenuContainerColor(),
+                border = adaptiveMenuBorder()
             ) {
                 onPlayNext?.let { action ->
                     DropdownMenuItem(
@@ -441,11 +514,12 @@ fun CarouselCardItem(
                 .background(YtSurfaceVariant),
             contentAlignment = Alignment.Center
         ) {
-            if (!card.thumbnailUrl.isNullOrBlank()) {
+            val cardCoverModel = offlineAwareCoverModel(card.videoId, card.thumbnailUrl)
+            if (cardCoverModel != null) {
                 val ctx = LocalContext.current
-                val cardReq = remember(card.thumbnailUrl) {
+                val cardReq = remember(cardCoverModel) {
                     ImageRequest.Builder(ctx)
-                        .data(card.thumbnailUrl)
+                        .data(cardCoverModel)
                         .size(420, 420)
                         .crossfade(false)
                         .build()
@@ -534,111 +608,30 @@ fun AddToPlaylistDialog(
 ) {
     var newName by remember { mutableStateOf("") }
     var showCreate by remember { mutableStateOf(playlists.isEmpty() && remotePlaylists.isEmpty()) }
+    val settings = LocalPlayerSettings.current
+    val coverPalette = LocalCoverPalette.current
+    val onAccent = if (settings.visualStyle == VisualStyle.MATERIAL_YOU) {
+        coverPalette?.onPrimary ?: Color(0xFF101218)
+    } else {
+        Color.White
+    }
 
-    AlertDialog(
+    AdaptiveInTreeDialog(
         onDismissRequest = onDismiss,
-        shape = adaptiveDialogShape(),
-        containerColor = adaptiveDialogContainerColor(),
-        title = {
-            Text(
-                text = "Añadir a playlist",
-                color = YtTextPrimary,
-                fontWeight = FontWeight.SemiBold
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = track.title,
-                    color = YtTextSecondary,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (remotePlaylists.isNotEmpty() || playlists.isNotEmpty()) {
-                    val totalItems = remotePlaylists.size + playlists.size
-                    LazyColumn(modifier = Modifier.height((totalItems.coerceAtMost(5) * 52).dp)) {
-                        if (remotePlaylists.isNotEmpty() && onSelectRemotePlaylist != null) {
-                            item {
-                                Text(
-                                    text = "YouTube Music",
-                                    color = YtTextSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
-                                )
-                            }
-                            items(remotePlaylists) { rpl ->
-                                val pid = rpl.browseId ?: return@items
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onSelectRemotePlaylist(pid) }
-                                        .padding(vertical = 10.dp, horizontal = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Filled.QueueMusic, null, tint = YtRed, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(12.dp))
-                                    Column {
-                                        Text(rpl.title, color = YtTextPrimary, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(rpl.subtitle.ifBlank { "Cuenta Google" }, color = YtTextSecondary, fontSize = 12.sp, maxLines = 1)
-                                    }
-                                }
-                            }
-                        }
-                        if (playlists.isNotEmpty()) {
-                            item {
-                                Text(
-                                    text = "Locales",
-                                    color = YtTextSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
-                                )
-                            }
-                            items(playlists, key = { it.id }) { pl ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onSelectPlaylist(pl.id) }
-                                        .padding(vertical = 10.dp, horizontal = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Filled.Favorite, null, tint = YtTextSecondary, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(12.dp))
-                                    Column {
-                                        Text(pl.name, color = YtTextPrimary, fontSize = 15.sp)
-                                        Text("${pl.trackCount} canciones", color = YtTextSecondary, fontSize = 12.sp)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if (showCreate) {
-                    OutlinedTextField(
-                        value = newName,
-                        onValueChange = { newName = it },
-                        label = { Text("Nueva playlist") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    TextButton(onClick = { showCreate = true }) {
-                        Icon(Icons.Filled.Add, null, tint = YtRed)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Crear nueva playlist", color = YtRed)
-                    }
-                }
-            }
-        },
+        title = "Añadir a playlist",
+        subtitle = track.title,
         confirmButton = {
             if (showCreate) {
-                TextButton(
+                Button(
                     enabled = newName.isNotBlank(),
-                    onClick = { onCreateAndAdd(newName.trim()) }
+                    onClick = { onCreateAndAdd(newName.trim()) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = YtRed,
+                        contentColor = onAccent
+                    ),
+                    shape = CircleShape
                 ) {
-                    Text("Crear y añadir", color = YtRed)
+                    Text("Crear y añadir", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         },
@@ -647,7 +640,97 @@ fun AddToPlaylistDialog(
                 Text("Cancelar", color = YtTextSecondary)
             }
         }
-    )
+    ) {
+        if (remotePlaylists.isNotEmpty() || playlists.isNotEmpty()) {
+            val totalItems = remotePlaylists.size + playlists.size
+            LazyColumn(modifier = Modifier.heightIn(max = (totalItems.coerceAtMost(5) * 54).dp)) {
+                if (remotePlaylists.isNotEmpty() && onSelectRemotePlaylist != null) {
+                    item {
+                        Text(
+                            text = "YouTube Music",
+                            color = YtTextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                        )
+                    }
+                    items(remotePlaylists) { rpl ->
+                        val pid = rpl.browseId ?: return@items
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelectRemotePlaylist(pid) }
+                                .padding(vertical = 10.dp, horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Filled.QueueMusic, null, tint = YtRed, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(rpl.title, color = YtTextPrimary, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(rpl.subtitle.ifBlank { "Cuenta Google" }, color = YtTextSecondary, fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                if (playlists.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "Locales",
+                            color = YtTextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                        )
+                    }
+                    items(playlists, key = { it.id }) { pl ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelectPlaylist(pl.id) }
+                                .padding(vertical = 10.dp, horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                if (pl.isDownloadsPlaylist) Icons.Filled.DownloadDone else Icons.Filled.Favorite,
+                                null,
+                                tint = if (pl.isDownloadsPlaylist) YtRed else YtTextSecondary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(pl.name, color = YtTextPrimary, fontSize = 15.sp)
+                                Text("${pl.trackCount} canciones", color = YtTextSecondary, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (showCreate) {
+            OutlinedTextField(
+                value = newName,
+                onValueChange = { newName = it },
+                label = { Text("Nueva playlist") },
+                singleLine = true,
+                shape = RoundedCornerShape(if (settings.visualStyle == VisualStyle.MATERIAL_YOU) 20.dp else 14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = YtRed,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                    focusedTextColor = YtTextPrimary,
+                    unfocusedTextColor = YtTextPrimary
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+        } else {
+            TextButton(onClick = { showCreate = true }) {
+                Icon(Icons.Filled.Add, null, tint = YtRed)
+                Spacer(Modifier.width(6.dp))
+                Text("Crear nueva playlist", color = YtRed)
+            }
+        }
+    }
 }
 
 /**
@@ -725,6 +808,7 @@ private fun CompactFourRowItem(
     val tr = remember(card) { card.toTrack() }
     var menuExpanded by remember { mutableStateOf(false) }
     val settings = LocalPlayerSettings.current
+    val sheetLauncher = LocalTrackActionSheetLauncher.current
     val downloadsMap by TrackDownloadManager.downloads.collectAsState()
     val dlInfo = tr?.let { downloadsMap[it.videoId] }
 
@@ -756,11 +840,12 @@ private fun CompactFourRowItem(
                 .background(YtSurfaceVariant),
             contentAlignment = Alignment.Center
         ) {
-            if (!card.thumbnailUrl.isNullOrBlank()) {
+            val compactCover = offlineAwareCoverModel(card.videoId, card.thumbnailUrl)
+            if (compactCover != null) {
                 val ctx = LocalContext.current
-                val req = remember(card.thumbnailUrl) {
+                val req = remember(compactCover) {
                     ImageRequest.Builder(ctx)
-                        .data(card.thumbnailUrl)
+                        .data(compactCover)
                         .size(160, 160)
                         .crossfade(false)
                         .build()
@@ -798,7 +883,24 @@ private fun CompactFourRowItem(
         if (tr != null && (card.kind == ItemKind.SONG || card.kind == ItemKind.VIDEO)) {
             Box {
                 IconButton(
-                    onClick = { menuExpanded = true },
+                    onClick = {
+                        if (sheetLauncher != null) {
+                            sheetLauncher(
+                                TrackActionSheetRequest(
+                                    track = tr,
+                                    onPlayNext = { onPlayNext(tr) },
+                                    onAddToQueue = { onAddToQueue(tr) },
+                                    onToggleLike = { onToggleLike(tr) },
+                                    onAddToPlaylist = { onAddToPlaylist(tr) },
+                                    onDownload = onDownload?.let { action -> { action(tr) } },
+                                    onRemoveDownload = onRemoveDownload?.let { action -> { action(tr.videoId) } },
+                                    onOpenArtist = { id -> onOpenArtist(id) }
+                                )
+                            )
+                        } else {
+                            menuExpanded = true
+                        }
+                    },
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
@@ -812,7 +914,8 @@ private fun CompactFourRowItem(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                     shape = adaptiveMenuShape(),
-                    containerColor = adaptiveMenuContainerColor()
+                    containerColor = adaptiveMenuContainerColor(),
+                    border = adaptiveMenuBorder()
                 ) {
                     DropdownMenuItem(
                         text = { Text("Reproducir siguiente", color = YtTextPrimary) },
@@ -881,10 +984,445 @@ fun adaptiveMenuContainerColor(): Color {
     val settings = LocalPlayerSettings.current
     val coverPalette = LocalCoverPalette.current
     return when {
-        settings.visualStyle == VisualStyle.LIQUID_GLASS -> Color(0xE8171922)
+        settings.visualStyle == VisualStyle.LIQUID_GLASS -> Color(0xCC181B26)
         settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null ->
-            lerp(YtSurface, coverPalette.primaryContainer, 0.35f)
+            lerp(YtSurface, coverPalette.primaryContainer, 0.72f)
         else -> YtSurfaceVariant
+    }
+}
+
+@Composable
+fun adaptiveMenuBorder(): androidx.compose.foundation.BorderStroke {
+    val settings = LocalPlayerSettings.current
+    val coverPalette = LocalCoverPalette.current
+    return when {
+        settings.visualStyle == VisualStyle.LIQUID_GLASS ->
+            androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
+        settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null ->
+            androidx.compose.foundation.BorderStroke(1.1.dp, coverPalette.primaryAccent.copy(alpha = 0.34f))
+        else -> androidx.compose.foundation.BorderStroke(0.8.dp, YtDivider)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BoxScope.AdaptivePullRefreshIndicator(
+    state: PullToRefreshState,
+    isRefreshing: Boolean
+) {
+    val settings = LocalPlayerSettings.current
+    val coverPalette = LocalCoverPalette.current
+    val containerCol = when {
+        settings.visualStyle == VisualStyle.LIQUID_GLASS -> Color(0xCC1B1F2E)
+        settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null ->
+            coverPalette.primaryContainer
+        else -> YtSurfaceVariant
+    }
+    val spinnerCol = when {
+        settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null ->
+            coverPalette.primaryAccent
+        else -> YtRed
+    }
+    PullToRefreshDefaults.Indicator(
+        state = state,
+        isRefreshing = isRefreshing,
+        containerColor = containerCol,
+        color = spinnerCol,
+        modifier = Modifier.align(Alignment.TopCenter)
+    )
+}
+
+/**
+ * In-tree modal overlay rendered inside the root window so Haze `Liquid Glass` blur
+ * samples the live screen behind the dialog, and `Material You` renders full dynamic palettes.
+ */
+@Composable
+fun AdaptiveInTreeDialog(
+    onDismissRequest: () -> Unit,
+    title: String? = null,
+    subtitle: String? = null,
+    hazeState: HazeState? = LocalMainHazeState.current,
+    leadingHeader: (@Composable () -> Unit)? = null,
+    confirmButton: (@Composable () -> Unit)? = null,
+    dismissButton: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val settings = LocalPlayerSettings.current
+    val coverPalette = LocalCoverPalette.current
+    val glass = settings.visualStyle == VisualStyle.LIQUID_GLASS
+    val isMatYou = settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null
+    val dialogShape = adaptiveDialogShape()
+
+    BackHandler(enabled = true) { onDismissRequest() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = if (glass) 0.44f else 0.56f))
+            .clickable(
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() },
+                onClick = onDismissRequest
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        val cardMod = when {
+            glass -> Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .liquidGlass(
+                    enabled = true,
+                    shape = dialogShape,
+                    hazeState = hazeState,
+                    blurDp = settings.liquidGlassBlurDp,
+                    transparency = settings.liquidGlassTransparency,
+                    elevated = true,
+                    borderWidth = 1.15.dp,
+                    fallbackColor = Color(0xE6151822)
+                )
+            isMatYou -> Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .clip(dialogShape)
+                .background(lerp(YtSurface, coverPalette!!.primaryContainer, 0.72f))
+                .border(1.2.dp, coverPalette.primaryAccent.copy(alpha = 0.34f), dialogShape)
+            else -> Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .clip(dialogShape)
+                .background(YtSurface)
+                .border(0.9.dp, YtDivider, dialogShape)
+        }
+
+        Column(
+            modifier = cardMod
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                    onClick = {}
+                )
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (leadingHeader != null) {
+                leadingHeader()
+            } else if (!title.isNullOrBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = title,
+                        color = YtTextPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            color = YtTextSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            content()
+            if (dismissButton != null || confirmButton != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    dismissButton?.invoke()
+                    confirmButton?.invoke()
+                }
+            }
+        }
+    }
+}
+
+/**
+ * In-tree contextual action sheet for any track's 3-dot button across Home, Search,
+ * Library, Playlists, Albums, and Artists — samples live `mainHazeState` for real Liquid Glass
+ * blur and applies expressive `Material You` palettes.
+ */
+@Composable
+fun BoxScope.AdaptiveTrackActionSheet(
+    request: TrackActionSheetRequest?,
+    hazeState: HazeState?,
+    onDismiss: () -> Unit
+) {
+    val settings = LocalPlayerSettings.current
+    val coverPalette = LocalCoverPalette.current
+    val glass = settings.visualStyle == VisualStyle.LIQUID_GLASS
+    val isMatYou = settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null
+
+    AnimatedVisibility(
+        visible = request != null,
+        enter = fadeIn(tween(180)),
+        exit = fadeOut(tween(150))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = if (glass) 0.36f else 0.50f))
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                    onClick = onDismiss
+                )
+        )
+    }
+
+    AnimatedVisibility(
+        visible = request != null,
+        enter = slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it },
+        exit = slideOutVertically(tween(190, easing = FastOutSlowInEasing)) { it },
+        modifier = Modifier.align(Alignment.BottomCenter)
+    ) {
+        val req = request ?: return@AnimatedVisibility
+        BackHandler(enabled = true) { onDismiss() }
+        val tr = req.track
+        val downloadsMap by TrackDownloadManager.downloads.collectAsState()
+        val dlInfo = downloadsMap[tr.videoId]
+        val sheetShape = RoundedCornerShape(topStart = if (isMatYou) 32.dp else 28.dp, topEnd = if (isMatYou) 32.dp else 28.dp)
+        val sheetMod = when {
+            glass -> Modifier
+                .fillMaxWidth()
+                .liquidGlass(
+                    enabled = true,
+                    shape = sheetShape,
+                    hazeState = hazeState,
+                    blurDp = settings.liquidGlassBlurDp,
+                    transparency = settings.liquidGlassTransparency,
+                    elevated = true,
+                    borderWidth = 1.15.dp,
+                    fallbackColor = Color(0xE8161924)
+                )
+            isMatYou -> Modifier
+                .fillMaxWidth()
+                .clip(sheetShape)
+                .background(lerp(YtSurface, coverPalette!!.primaryContainer, 0.78f))
+                .border(1.2.dp, coverPalette.primaryAccent.copy(alpha = 0.32f), sheetShape)
+            else -> Modifier
+                .fillMaxWidth()
+                .clip(sheetShape)
+                .background(YtSurface)
+                .border(0.9.dp, YtDivider, sheetShape)
+        }
+
+        Column(
+            modifier = sheetMod
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                    onClick = {}
+                )
+                .navigationBarsPadding()
+                .padding(top = 10.dp, bottom = 14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .width(42.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.42f))
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val coverModel = offlineAwareCoverModel(tr.videoId, tr.thumbnailUrl)
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(if (isMatYou) 14.dp else 10.dp))
+                        .background(YtSurfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (coverModel != null) {
+                        AsyncImage(
+                            model = coverModel,
+                            contentDescription = tr.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(Icons.Filled.MusicNote, null, tint = YtTextSecondary)
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = tr.title,
+                        color = YtTextPrimary,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = tr.artistDisplay.ifBlank { "YouTube Music" },
+                            color = YtTextSecondary,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (dlInfo?.status == DownloadStatus.COMPLETED) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(YtRed.copy(alpha = 0.20f))
+                                    .padding(horizontal = 7.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = if (dlInfo.origin == DownloadOrigin.MANUAL) "Propia" else "Offline",
+                                    color = if (isMatYou) coverPalette!!.primaryAccent else YtRed,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+            Spacer(Modifier.height(6.dp))
+
+            @Composable
+            fun sheetRow(
+                icon: ImageVector,
+                label: String,
+                tint: Color = YtTextPrimary,
+                accentBadge: Boolean = false,
+                onClick: () -> Unit
+            ) {
+                val badgeBg = when {
+                    accentBadge && isMatYou -> coverPalette!!.primaryAccent.copy(alpha = 0.22f)
+                    isMatYou -> coverPalette!!.primaryAccent.copy(alpha = 0.14f)
+                    glass -> Color.White.copy(alpha = 0.12f)
+                    else -> YtSurfaceVariant
+                }
+                val iconColor = when {
+                    accentBadge -> tint
+                    isMatYou -> coverPalette!!.primaryAccent
+                    else -> tint
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(if (isMatYou) 20.dp else 14.dp))
+                        .clickable {
+                            onDismiss()
+                            onClick()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(if (isMatYou) CircleShape else RoundedCornerShape(10.dp))
+                            .background(badgeBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(19.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        text = label,
+                        color = tint,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                req.onPlayNext?.let { action ->
+                    sheetRow(Icons.Filled.PlaylistPlay, "Reproducir siguiente", onClick = action)
+                }
+                req.onAddToQueue?.let { action ->
+                    sheetRow(Icons.Filled.QueueMusic, "Añadir a la cola", onClick = action)
+                }
+                req.onToggleLike?.let { action ->
+                    sheetRow(Icons.Outlined.FavoriteBorder, "Me gusta / Quitar", onClick = action)
+                }
+                req.onAddToPlaylist?.let { action ->
+                    sheetRow(Icons.Filled.PlaylistAdd, "Añadir a playlist", onClick = action)
+                }
+                if (settings.downloadsEnabled) {
+                    if (dlInfo == null) {
+                        req.onDownload?.let { action ->
+                            sheetRow(Icons.Filled.Download, "Descargar (offline completo)", onClick = action)
+                        }
+                    } else if (dlInfo.origin == DownloadOrigin.AUTO) {
+                        req.onDownload?.let { action ->
+                            sheetRow(
+                                Icons.Filled.DownloadDone,
+                                "Guardar como descarga propia",
+                                tint = if (isMatYou) coverPalette!!.primaryAccent else Color(0xFF69F0AE),
+                                accentBadge = true,
+                                onClick = action
+                            )
+                        }
+                        req.onRemoveDownload?.let { action ->
+                            sheetRow(
+                                Icons.Filled.DeleteOutline,
+                                "Eliminar descarga",
+                                tint = Color(0xFFFF6E6E),
+                                accentBadge = true,
+                                onClick = action
+                            )
+                        }
+                    } else {
+                        req.onRemoveDownload?.let { action ->
+                            sheetRow(
+                                Icons.Filled.DeleteOutline,
+                                "Eliminar descarga",
+                                tint = Color(0xFFFF6E6E),
+                                accentBadge = true,
+                                onClick = action
+                            )
+                        }
+                    }
+                }
+                val artistId = tr.artists.firstOrNull()?.browseId
+                if (artistId != null && req.onOpenArtist != null) {
+                    sheetRow(Icons.Rounded.Person, "Ir al artista", onClick = { req.onOpenArtist.invoke(artistId) })
+                }
+                val albumId = tr.albumBrowseId
+                if (albumId != null && req.onOpenAlbum != null) {
+                    sheetRow(Icons.Rounded.Album, "Ir al álbum", onClick = { req.onOpenAlbum.invoke(albumId) })
+                }
+                req.onRemove?.let { action ->
+                    sheetRow(
+                        Icons.Rounded.Delete,
+                        "Quitar",
+                        tint = Color(0xFFFF6E6E),
+                        accentBadge = true,
+                        onClick = action
+                    )
+                }
+            }
+        }
     }
 }
 
