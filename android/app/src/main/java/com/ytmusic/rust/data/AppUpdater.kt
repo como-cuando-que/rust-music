@@ -53,13 +53,29 @@ object AppUpdater {
     @Volatile
     private var cachedTagBlocks: Pair<String, List<ReleaseNoteBlock>>? = null
 
-    private const val LOCAL_CURRENT_NOTES_ES = """### Corregido
-- **Extracción de notas en español:** anclados los bloques `<details>` y `<summary>` a líneas completas para evitar falsas coincidencias cuando las notas mencionan esas etiquetas en código en línea.
-- **Protección de código en línea:** las etiquetas HTML mencionadas dentro de comillas invertidas ya no se eliminan al limpiar el texto de las notas."""
+    private const val LOCAL_CURRENT_NOTES_ES = """### Añadido
+- **Tarjeta destacada en Búsqueda:** nueva tarjeta `Resultado principal` adaptable al tema activo (*Original*, *Material You* o *Liquid Glass*) y botón **«Ver todo»** por categoría.
+- **Selector de proveedores de letras instantáneo y progresivo:** abre al instante y actualiza cada fuente de forma independiente apenas responde, con caché en memoria por canción.
 
-    private const val LOCAL_CURRENT_NOTES_EN = """### Fixed
-- **Localized release-notes extraction:** anchored `<details>` and `<summary>` block matching to full lines so inline code mentions never corrupt the Spanish or English changelog section.
-- **Inline code preservation:** HTML tags mentioned inside backticks are preserved when stripping raw markup from release notes."""
+### Cambiado
+- **Fluidez de letras a 60/120 Hz:** reloj de interpolación `withFrameNanos` sincronizado con el reproductor, barrido progresivo carácter por carácter con resplandor vocal en karaoke, escala GPU suave por línea y auto-scroll centrado que respeta el desplazamiento manual.
+- **Búsqueda y relevancia mejoradas:** consulta paralela `All + Songs` en *Todo*, ranking insensible a tildes que prioriza coincidencias oficiales y penaliza ruido (*karaoke*, *8D*, *sped up*), filtro de podcasts/perfiles y descarga paralela `.ttml` + `.lrc` en LRC.red.
+- **Carga instantánea de Biblioteca:** precarga de SQLite en `< 5 ms` + sincronización paralela de *Me gusta*, *Playlists* e *Historial* de Google al iniciar la app, con actualización optimista al marcar *Me gusta*.
+
+### Corregido
+- **Estabilidad de sugerencias al escribir:** altura fija en el buscador, transición limpia por *fade*, filas ancladas sin saltos verticales y resaltado del texto coincidente, además del parámetro corregido para el filtro *Playlists*."""
+
+    private const val LOCAL_CURRENT_NOTES_EN = """### Added
+- **Featured Top Result card in Search:** adaptive `Top Result` card (*Original*, *Material You*, or *Liquid Glass*) plus per-shelf **«Ver todo»** (*See all*) shortcuts.
+- **Instant progressive lyrics provider picker:** opens immediately with all sources listed and updates each provider row independently as it responds, backed by per-track in-memory probe caching.
+
+### Changed
+- **60/120 Hz lyrics & syllable focus:** frame-rate interpolation (`withFrameNanos`) with instant seek detection, character-by-character smoothstep karaoke sweep with soft vocal glow, GPU line scaling without font-size layout jumps, and manual-scroll-aware centered auto-scrolling.
+- **Smarter search & relevance ranking:** parallel `All + Songs` query in *All*, accent-insensitive relevance scoring that prioritizes official studio tracks and penalizes noise (*karaoke*, *8D*, *sped up*), non-music podcast/profile filtering, and parallel `.ttml` + `.lrc` fetching on LRC.red.
+- **Zero-wait Library startup:** `< 5 ms` local SQLite pre-warm + concurrent Google *Likes*, *Playlists*, and *History* sync on app launch with optimistic *Like* updates.
+
+### Fixed
+- **Stable search suggestions while typing:** fixed search-bar vertical geometry, smooth fade transitions, slot-anchored suggestion rows with matched-text highlighting (eliminating upward layout jumps), and fixed InnerTube *Playlists* search filter parameter."""
 
     private fun extractLocalizedMarkdown(
         rawMarkdown: String,

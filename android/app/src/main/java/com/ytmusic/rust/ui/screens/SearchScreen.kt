@@ -22,6 +22,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,10 +48,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NorthWest
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -84,9 +87,12 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -148,12 +154,16 @@ private val popularFallbackPlaceholders = popularFallbackTerms.map { "Buscar a $
 
 private enum class SearchBodyMode {
     SUGGESTIONS,
-    HISTORY_MATCH,
     LOADING,
     ERROR,
     RECENT_HISTORY,
     RESULTS
 }
+
+private data class SuggestionEntry(
+    val text: String,
+    val fromHistory: Boolean
+)
 
 private fun cardIdentity(card: BrowseCard): String =
     card.videoId ?: card.browseId ?: "${card.kind}_${card.title.lowercase()}"
@@ -376,6 +386,41 @@ fun SearchScreen(
         val reqId = searchRequestId
 
         if (filter == SearchFilter.ALL) {
+            val primaryCont = AppScreenCache.searchContinuationByFilter[SearchFilter.ALL]
+            if (!primaryCont.isNullOrBlank()) {
+                isLoadingMore = true
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        runCatching { engine.searchContinuation(primaryCont) }.getOrNull()
+                    }
+                    if (reqId == searchRequestId && submittedQuery == curQuery && res != null) {
+                        AppScreenCache.searchContinuationByFilter[SearchFilter.ALL] = res.continuation
+                        val curList = AppScreenCache.searchCacheByFilter[SearchFilter.ALL] ?: shelves
+                        val existingIds = curList.flatMap { it.items }.mapTo(HashSet(), ::cardIdentity)
+                        val fresh = res.shelves.flatMap { it.items }.filter { existingIds.add(cardIdentity(it)) }
+                        if (fresh.isNotEmpty()) {
+                            val mutable = curList.toMutableList()
+                            val moreIdx = mutable.indexOfLast { it.title == "Más canciones" }
+                            if (moreIdx >= 0) {
+                                val prev = mutable[moreIdx]
+                                mutable[moreIdx] = prev.copy(items = prev.items + fresh)
+                            } else {
+                                mutable.add(Shelf(title = "Más canciones", items = fresh, isList = true))
+                            }
+                            AppScreenCache.searchCacheByFilter[SearchFilter.ALL] = mutable
+                            if (activeFilter == SearchFilter.ALL) {
+                                shelves = mutable
+                                syncCache()
+                            }
+                        }
+                    } else if (res == null) {
+                        AppScreenCache.searchContinuationByFilter[SearchFilter.ALL] = null
+                    }
+                    isLoadingMore = false
+                }
+                return
+            }
+
             val fallbackTok = AppScreenCache.searchAllSongsFallbackContinuation
             val alreadyLoaded = AppScreenCache.searchAllSongsFallbackLoaded
             if (alreadyLoaded && fallbackTok.isNullOrBlank()) return
@@ -585,14 +630,9 @@ fun SearchScreen(
 
     val isSearchActive = isFocused || query.isNotEmpty()
     val barPadH by animateDpAsState(
-        targetValue = if (isSearchActive) 12.dp else 18.dp,
-        animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (isSearchActive) 12.dp else 16.dp,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
         label = "searchBarPadH"
-    )
-    val barPadV by animateDpAsState(
-        targetValue = if (isSearchActive) 8.dp else 14.dp,
-        animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
-        label = "searchBarPadV"
     )
 
     val currentPlaceholder = if (dynamicPlaceholderEnabled && placeholderPool.isNotEmpty()) {
@@ -606,7 +646,7 @@ fun SearchScreen(
             .fillMaxSize()
             .background(YtBlack)
     ) {
-        // Fluidly animated Search Input with rotating dynamic placeholder
+        // Stable-height Search Input (no vertical height shift while typing)
         val isGlass = settings.visualStyle == VisualStyle.LIQUID_GLASS
         val isMatYou = settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null
         val fieldShape = if (isMatYou) CircleShape else RoundedCornerShape(28.dp)
@@ -627,8 +667,7 @@ fun SearchScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .animateContentSize(spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow))
-                .padding(horizontal = barPadH, vertical = barPadV)
+                .padding(horizontal = barPadH, vertical = 10.dp)
         ) {
             Box(modifier = fieldOuterMod) {
             OutlinedTextField(
@@ -659,13 +698,21 @@ fun SearchScreen(
                 },
                 leadingIcon = { Icon(Icons.Filled.Search, null, tint = YtTextSecondary) },
                 trailingIcon = {
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = query.isNotEmpty(),
-                        enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.75f),
-                        exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.75f)
+                    Box(
+                        modifier = Modifier.size(40.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        IconButton(onClick = { clearSearchState() }) {
-                            Icon(Icons.Filled.Close, null, tint = YtTextSecondary)
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = query.isNotEmpty(),
+                            enter = fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.8f),
+                            exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.8f)
+                        ) {
+                            IconButton(
+                                onClick = { clearSearchState() },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(Icons.Filled.Close, null, tint = YtTextSecondary)
+                            }
                         }
                     }
                 },
@@ -733,64 +780,112 @@ fun SearchScreen(
             } else {
                 val lowerQ = trimmedQuery.lowercase()
                 val seen = HashSet<String>()
-                val merged = ArrayList<String>(12)
-                fun addUnique(s: String) {
+                val merged = ArrayList<SuggestionEntry>(12)
+                fun addUnique(s: String, fromHistory: Boolean) {
                     val clean = s.trim()
                     if (clean.isNotEmpty() && seen.add(clean.lowercase()) && merged.size < 12) {
-                        merged.add(clean)
+                        merged.add(SuggestionEntry(clean, fromHistory))
                     }
                 }
-                history.filter { it.startsWith(trimmedQuery, ignoreCase = true) }.forEach(::addUnique)
-                history.filter { it.contains(trimmedQuery, ignoreCase = true) }.forEach(::addUnique)
-                recommendations.filter { it.contains(trimmedQuery, ignoreCase = true) }.forEach(::addUnique)
-                remoteSuggestions.filter { it.lowercase().contains(lowerQ) }.forEach(::addUnique)
-                remoteSuggestions.forEach(::addUnique)
+                history.filter { it.startsWith(trimmedQuery, ignoreCase = true) }
+                    .forEach { addUnique(it, fromHistory = true) }
+                remoteSuggestions.filter { it.startsWith(trimmedQuery, ignoreCase = true) }
+                    .forEach { addUnique(it, fromHistory = false) }
+                history.filter { it.contains(trimmedQuery, ignoreCase = true) }
+                    .forEach { addUnique(it, fromHistory = true) }
+                remoteSuggestions.filter { it.lowercase().contains(lowerQ) }
+                    .forEach { addUnique(it, fromHistory = false) }
+                recommendations.filter { it.contains(trimmedQuery, ignoreCase = true) }
+                    .forEach { addUnique(it, fromHistory = false) }
+                // Keep direct typed query available at top when waiting on remote suggestions so view never jumps modes
+                if (merged.isEmpty()) {
+                    addUnique(trimmedQuery, fromHistory = false)
+                }
                 merged
             }
         }
 
-        val matchingHistory = if (isTypingNewQuery && livePredictions.isEmpty()) {
-            history.filter { it.contains(trimmedQuery, ignoreCase = true) }
-        } else {
-            emptyList()
-        }
-
         val bodyMode = when {
-            isTypingNewQuery && livePredictions.isNotEmpty() -> SearchBodyMode.SUGGESTIONS
-            isTypingNewQuery && matchingHistory.isNotEmpty() -> SearchBodyMode.HISTORY_MATCH
+            isTypingNewQuery -> SearchBodyMode.SUGGESTIONS
             isLoading -> SearchBodyMode.LOADING
             errorMsg != null -> SearchBodyMode.ERROR
             submittedQuery.isEmpty() -> SearchBodyMode.RECENT_HISTORY
             else -> SearchBodyMode.RESULTS
         }
 
+        val suggestionsListState = rememberLazyListState()
+        LaunchedEffect(trimmedQuery) {
+            if (isTypingNewQuery &&
+                (suggestionsListState.firstVisibleItemIndex > 0 ||
+                    suggestionsListState.firstVisibleItemScrollOffset > 0)
+            ) {
+                suggestionsListState.scrollToItem(0)
+            }
+        }
+
         AnimatedContent(
             targetState = bodyMode,
             transitionSpec = {
-                (fadeIn(tween(220)) + slideInVertically(tween(240)) { it / 18 }) togetherWith
-                    fadeOut(tween(140))
+                if (targetState == SearchBodyMode.SUGGESTIONS || initialState == SearchBodyMode.SUGGESTIONS) {
+                    fadeIn(tween(130)) togetherWith fadeOut(tween(90))
+                } else {
+                    (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 22 }) togetherWith
+                        fadeOut(tween(130))
+                }
             },
             label = "searchBodyAnim",
             modifier = Modifier.weight(1f)
         ) { mode ->
             when (mode) {
                 SearchBodyMode.SUGGESTIONS -> LazyColumn(
+                    state = suggestionsListState,
                     contentPadding = PaddingValues(bottom = 184.dp)
                 ) {
-                    items(livePredictions, key = { it }) { sug ->
+                    itemsIndexed(
+                        items = livePredictions,
+                        key = { idx, _ -> "sug_slot_$idx" }
+                    ) { _, entry ->
+                        val sug = entry.text
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .animateItem()
                                 .clickable { executeSearch(sug, activeFilter) }
-                                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                .padding(start = 16.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Filled.Search, null, tint = YtTextSecondary)
+                            Icon(
+                                imageVector = if (entry.fromHistory) Icons.Filled.History else Icons.Filled.Search,
+                                contentDescription = null,
+                                tint = YtTextSecondary
+                            )
                             Spacer(Modifier.width(16.dp))
+                            val primaryTextCol = YtTextPrimary
+                            val secondaryTextCol = YtTextSecondary
+                            val highlighted = remember(sug, trimmedQuery, primaryTextCol, secondaryTextCol) {
+                                buildAnnotatedString {
+                                    val idx = if (trimmedQuery.isNotEmpty()) {
+                                        sug.lowercase().indexOf(trimmedQuery.lowercase())
+                                    } else -1
+                                    if (idx >= 0) {
+                                        val end = (idx + trimmedQuery.length).coerceAtMost(sug.length)
+                                        withStyle(SpanStyle(color = secondaryTextCol)) {
+                                            append(sug.substring(0, idx))
+                                        }
+                                        withStyle(SpanStyle(color = primaryTextCol, fontWeight = FontWeight.SemiBold)) {
+                                            append(sug.substring(idx, end))
+                                        }
+                                        withStyle(SpanStyle(color = secondaryTextCol)) {
+                                            append(sug.substring(end))
+                                        }
+                                    } else {
+                                        withStyle(SpanStyle(color = primaryTextCol)) {
+                                            append(sug)
+                                        }
+                                    }
+                                }
+                            }
                             Text(
-                                text = sug,
-                                color = YtTextPrimary,
+                                text = highlighted,
                                 fontSize = 15.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -803,35 +898,6 @@ fun SearchScreen(
                                 Icon(
                                     Icons.Filled.NorthWest,
                                     contentDescription = "Usar sugerencia",
-                                    tint = YtTextSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-                SearchBodyMode.HISTORY_MATCH -> LazyColumn(
-                    contentPadding = PaddingValues(bottom = 184.dp)
-                ) {
-                    items(matchingHistory, key = { it }) { item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .animateItem()
-                                .clickable { executeSearch(item, activeFilter) }
-                                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Filled.History, null, tint = YtTextSecondary)
-                            Spacer(Modifier.width(16.dp))
-                            Text(item, color = YtTextPrimary, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                            IconButton(onClick = {
-                                query = item
-                                AppScreenCache.searchQuery = item
-                            }) {
-                                Icon(
-                                    Icons.Filled.NorthWest,
-                                    contentDescription = "Usar búsqueda",
                                     tint = YtTextSecondary,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -1030,25 +1096,107 @@ fun SearchScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(bottom = 184.dp)
                             ) {
+                                if (displayShelves.isEmpty()) {
+                                    item(key = "search_empty_${filter.name}") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 24.dp, vertical = 56.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "No se encontraron resultados para «$submittedQuery».",
+                                                color = YtTextSecondary,
+                                                fontSize = 15.sp
+                                            )
+                                        }
+                                    }
+                                }
                                 displayShelves.forEachIndexed { sIdx, shelf ->
+                                    val lowerTitle = shelf.title.trim().lowercase()
+                                    val isTopResultShelf = filter == SearchFilter.ALL && sIdx == 0 && (
+                                        lowerTitle.contains("resultado principal") ||
+                                            lowerTitle.contains("top result") ||
+                                            lowerTitle.contains("mejor resultado")
+                                        )
+                                    val targetFilterForShelf = if (filter == SearchFilter.ALL && !isTopResultShelf) {
+                                        when {
+                                            lowerTitle == "canciones" || lowerTitle == "songs" -> SearchFilter.SONGS
+                                            lowerTitle.contains("álbum") || lowerTitle.contains("album") -> SearchFilter.ALBUMS
+                                            lowerTitle.contains("artista") || lowerTitle.contains("artist") -> SearchFilter.ARTISTS
+                                            lowerTitle.contains("vídeo") || lowerTitle.contains("video") -> SearchFilter.VIDEOS
+                                            lowerTitle.contains("playlist") || lowerTitle.contains("lista") -> SearchFilter.PLAYLISTS
+                                            else -> null
+                                        }
+                                    } else null
+
                                     if (shelf.title.isNotBlank()) {
                                         item(key = "shdr_${filter.name}_${sIdx}_${shelf.title}", contentType = "shelf_header") {
-                                            Text(
-                                                text = shelf.title,
-                                                color = YtTextPrimary,
-                                                fontSize = 18.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                                            )
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = shelf.title,
+                                                    color = YtTextPrimary,
+                                                    fontSize = 18.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                if (targetFilterForShelf != null) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .clip(CircleShape)
+                                                            .clickable {
+                                                                activeFilter = targetFilterForShelf
+                                                                executeSearch(submittedQuery, targetFilterForShelf)
+                                                            }
+                                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "Ver todo",
+                                                            color = YtRed,
+                                                            fontSize = 13.sp,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                        Icon(
+                                                            imageVector = Icons.Filled.ChevronRight,
+                                                            contentDescription = null,
+                                                            tint = YtRed,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                     itemsIndexed(
                                         items = shelf.items,
                                         key = { iIdx, c -> "s_${filter.name}_${sIdx}_${iIdx}_${cardIdentity(c)}" },
-                                        contentType = { _, c -> if (c.kind == ItemKind.SONG || c.kind == ItemKind.VIDEO) "track_row" else "entity_row" }
-                                    ) { _, card ->
+                                        contentType = { iIdx, c ->
+                                            when {
+                                                isTopResultShelf && iIdx == 0 -> "top_result_card"
+                                                c.kind == ItemKind.SONG || c.kind == ItemKind.VIDEO -> "track_row"
+                                                else -> "entity_row"
+                                            }
+                                        }
+                                    ) { iIdx, card ->
                                         val tr = remember(card) { card.toTrack() }
-                                        if ((card.kind == ItemKind.SONG || card.kind == ItemKind.VIDEO) && tr != null) {
+                                        if (isTopResultShelf && iIdx == 0) {
+                                            SearchTopResultCard(
+                                                card = card,
+                                                track = tr,
+                                                isPlaying = tr != null && tr.videoId == currentVideoId,
+                                                onClick = { handleCardClick(card) },
+                                                onPlayNext = tr?.let { t -> { onPlayNext(t) } },
+                                                onAddToQueue = tr?.let { t -> { onAddToQueue(t) } },
+                                                onToggleLike = tr?.let { t -> { onToggleLike(t) } },
+                                                onAddToPlaylist = tr?.let { t -> { onAddToPlaylist(t) } }
+                                            )
+                                        } else if ((card.kind == ItemKind.SONG || card.kind == ItemKind.VIDEO) && tr != null) {
                                             TrackRow(
                                                 track = tr,
                                                 isPlaying = tr.videoId == currentVideoId,
@@ -1057,7 +1205,8 @@ fun SearchScreen(
                                                 onAddToQueue = { onAddToQueue(tr) },
                                                 onToggleLike = { onToggleLike(tr) },
                                                 onAddToPlaylist = { onAddToPlaylist(tr) },
-                                                onOpenArtist = onOpenArtist
+                                                onOpenArtist = onOpenArtist,
+                                                onOpenAlbum = onOpenAlbum
                                             )
                                         } else {
                                             SearchEntityRow(card = card, onClick = { handleCardClick(card) })
@@ -1085,6 +1234,163 @@ fun SearchScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SearchTopResultCard(
+    card: BrowseCard,
+    track: Track?,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    onPlayNext: (() -> Unit)?,
+    onAddToQueue: (() -> Unit)?,
+    onToggleLike: (() -> Unit)?,
+    onAddToPlaylist: (() -> Unit)?
+) {
+    val settings = LocalPlayerSettings.current
+    val coverPalette = LocalCoverPalette.current
+    val isGlass = settings.visualStyle == VisualStyle.LIQUID_GLASS
+    val isMatYou = settings.visualStyle == VisualStyle.MATERIAL_YOU && coverPalette != null
+    val isArtist = card.kind == ItemKind.ARTIST
+    val cardShape = RoundedCornerShape(if (isMatYou) 26.dp else 18.dp)
+
+    val kindLabel = when (card.kind) {
+        ItemKind.SONG -> "Canción"
+        ItemKind.VIDEO -> "Vídeo"
+        ItemKind.ALBUM -> "Álbum"
+        ItemKind.ARTIST -> "Artista"
+        ItemKind.PLAYLIST -> "Playlist"
+    }
+
+    val containerMod = when {
+        isGlass -> Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .liquidGlass(
+                enabled = true,
+                shape = cardShape,
+                hazeState = null,
+                transparency = settings.liquidGlassTransparency,
+                elevated = true,
+                borderWidth = 0.9.dp
+            )
+        isMatYou -> Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(cardShape)
+            .background(coverPalette!!.primaryContainer.copy(alpha = 0.50f))
+            .border(1.dp, coverPalette.primaryAccent.copy(alpha = 0.25f), cardShape)
+        else -> Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(cardShape)
+            .background(YtSurfaceVariant)
+    }
+
+    Row(
+        modifier = containerMod
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .clip(
+                    when {
+                        isArtist -> CircleShape
+                        isMatYou -> RoundedCornerShape(20.dp)
+                        else -> RoundedCornerShape(12.dp)
+                    }
+                )
+                .background(YtSurfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!card.thumbnailUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = card.thumbnailUrl,
+                    contentDescription = card.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(Icons.Filled.MusicNote, null, tint = YtTextSecondary, modifier = Modifier.size(30.dp))
+            }
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(YtRed.copy(alpha = 0.18f))
+                    .padding(horizontal = 9.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = kindLabel,
+                    color = YtRed,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(Modifier.height(5.dp))
+            Text(
+                text = card.title,
+                color = if (isPlaying) YtRed else YtTextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val displaySub = buildString {
+                if (track != null && track.artistDisplay.isNotBlank()) {
+                    append(track.artistDisplay)
+                    if (!track.durationText.isNullOrBlank()) {
+                        append(" • ")
+                        append(track.durationText)
+                    }
+                } else if (card.subtitle.isNotBlank()) {
+                    append(card.subtitle)
+                }
+            }
+            if (displaySub.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = displaySub,
+                    color = YtTextSecondary,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        if (track != null && (card.kind == ItemKind.SONG || card.kind == ItemKind.VIDEO)) {
+            if (onAddToQueue != null && onPlayNext != null) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(YtRed)
+                        .clickable(onClick = onClick),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = "Reproducir",
+                        tint = if (isMatYou) coverPalette!!.onPrimary else Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+        } else {
+            Icon(
+                imageVector = Icons.Filled.ChevronRight,
+                contentDescription = null,
+                tint = YtTextSecondary,
+                modifier = Modifier.size(24.dp)
+            )
         }
     }
 }
@@ -1145,5 +1451,11 @@ private fun SearchEntityRow(card: BrowseCard, onClick: () -> Unit) {
                 )
             }
         }
+        Icon(
+            imageVector = Icons.Filled.ChevronRight,
+            contentDescription = null,
+            tint = YtTextSecondary.copy(alpha = 0.7f),
+            modifier = Modifier.size(20.dp)
+        )
     }
 }

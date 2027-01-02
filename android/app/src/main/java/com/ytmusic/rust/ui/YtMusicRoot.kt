@@ -112,6 +112,8 @@ import com.ytmusic.rust.ui.theme.YtNavBar
 import com.ytmusic.rust.ui.theme.YtTextPrimary
 import com.ytmusic.rust.ui.theme.YtTextSecondary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -197,17 +199,63 @@ fun YtMusicRoot(
     var autoDownloadedApk by remember { mutableStateOf<File?>(null) }
 
     LaunchedEffect(authVersion) {
-        accountInfo = withContext(Dispatchers.IO) {
+        val currentRefreshSnapshot = libraryRefreshTrigger
+        val info = withContext(Dispatchers.IO) {
             runCatching { engine.getAccountInfo() }.getOrDefault(
                 AccountInfo(signedIn = false, name = null, handle = null, avatarUrl = null)
             )
         }
-        if (accountInfo.signedIn) {
-            withContext(Dispatchers.IO) {
-                runCatching { engine.syncRemoteLikes() }
-            }
-            playbackState.currentTrack?.videoId?.let(controller::refreshLikeState)
+        accountInfo = info
+
+        // Stage 1: Immediately pre-warm AppScreenCache from local SQLite (<5ms)
+        val (localLiked, localPls, localHist) = withContext(Dispatchers.IO) {
+            val lLiked = runCatching { engine.getLikedTracks() }.getOrDefault(emptyList())
+            val lPls = runCatching { engine.getLocalPlaylists() }.getOrDefault(emptyList())
+            val lHist = runCatching { engine.getPlayHistory(100u) }.getOrDefault(emptyList())
+            Triple(lLiked, lPls, lHist)
         }
+        if (AppScreenCache.libraryLiked == null) {
+            AppScreenCache.libraryLiked = localLiked
+        }
+        if (AppScreenCache.libraryLocalPlaylists == null) {
+            AppScreenCache.libraryLocalPlaylists = localPls
+        }
+        if (AppScreenCache.libraryHistory == null) {
+            AppScreenCache.libraryHistory = localHist
+        }
+
+        if (!info.signedIn) {
+            AppScreenCache.libraryRemotePlaylists = emptyList()
+            AppScreenCache.libraryLoadedAuthVersion = authVersion
+            AppScreenCache.libraryLoadedRefreshVersion = currentRefreshSnapshot
+            return@LaunchedEffect
+        }
+
+        // Stage 2: Pre-warm remote Google library in parallel at startup so Biblioteca opens in 0ms
+        val (remLiked, remPls, remHist) = withContext(Dispatchers.IO) {
+            coroutineScope {
+                val dLiked = async { runCatching { engine.getRemoteLikedTracks() }.getOrNull() }
+                val dPls = async { runCatching { engine.getRemotePlaylists() }.getOrNull() }
+                val dHist = async { runCatching { engine.getRemoteHistory() }.getOrNull() }
+                Triple(dLiked.await(), dPls.await(), dHist.await())
+            }
+        }
+        val unliked = AppScreenCache.sessionUnlikedIds
+        val syncedLocalLiked = withContext(Dispatchers.IO) {
+            runCatching { engine.getLikedTracks() }.getOrDefault(localLiked)
+        }
+        AppScreenCache.libraryLiked = (syncedLocalLiked + remLiked.orEmpty())
+            .filterNot { it.videoId in unliked }
+            .distinctBy { it.videoId }
+        if (remPls != null) {
+            AppScreenCache.libraryRemotePlaylists = remPls
+        }
+        AppScreenCache.libraryHistory = (
+            AppScreenCache.libraryHistory.orEmpty() + localHist + remHist.orEmpty()
+            ).distinctBy { it.videoId }
+        AppScreenCache.libraryLoadedAuthVersion = authVersion
+        AppScreenCache.libraryLoadedRefreshVersion = libraryRefreshTrigger
+        playbackState.currentTrack?.videoId?.let(controller::refreshLikeState)
     }
 
     LaunchedEffect(Unit) {
@@ -254,14 +302,19 @@ fun YtMusicRoot(
             if (liked != null) {
                 if (liked) {
                     AppScreenCache.sessionUnlikedIds.remove(track.videoId)
+                    AppScreenCache.libraryLiked = listOf(track) +
+                        AppScreenCache.libraryLiked.orEmpty().filterNot { it.videoId == track.videoId }
                 } else {
                     AppScreenCache.sessionUnlikedIds.add(track.videoId)
+                    AppScreenCache.libraryLiked = AppScreenCache.libraryLiked
+                        ?.filterNot { it.videoId == track.videoId }
                 }
                 toast(if (liked) "Añadido a Me gusta" else "Quitado de Me gusta")
                 if (playbackState.currentTrack?.videoId == track.videoId) {
                     controller.refreshLikeState(track.videoId)
                 }
                 libraryRefreshTrigger++
+                AppScreenCache.libraryLoadedRefreshVersion = libraryRefreshTrigger
             }
         }
     }

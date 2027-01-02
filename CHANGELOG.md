@@ -7,6 +7,20 @@ All notable changes to **Rust Music** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2027-01-01
+
+### Added
+- **Featured Top Result card in Search:** Adaptive `Top Result` card (*Original*, *Material You*, or *Liquid Glass*) with quick play action, plus per-category **«Ver todo»** (*See all*) shortcuts and direct infinite continuation in *All*.
+- **Instant progressive lyrics provider picker:** New `probe_lyrics_provider` engine endpoint with per-provider in-memory `LyricsCache` and bounded `4.5 s` timeout so the provider selector opens immediately and updates each row independently as soon as it responds.
+
+### Changed
+- **60/120 Hz lyrics & syllable focus:** Replaced 80 ms / 500 ms polling with `withFrameNanos` frame-rate interpolation and instant seek detection, progressive character-by-character smoothstep karaoke sweep with soft vocal glow and constant `FontWeight.Bold` width, GPU `graphicsLayer` line scaling without layout reflow, and centered `animateScrollBy` auto-scrolling that pauses for `2.2 s` on manual user scroll.
+- **Smarter search & relevance ranking:** Parallel `All + Songs` fetching in *All* to surface complete studio tracks, accent- and punctuation-insensitive relevance scoring that prioritizes exact title/artist matches while penalizing unrequested noise (*karaoke*, *8D*, *sped up*, *tribute*, *ringtone*), filtering of podcasts/episodes/profiles, cleaner artist/duration parsing in `BrowseCard.toTrack()`, and parallel `.ttml` + `.lrc` lookup on LRC.red.
+- **Zero-wait Library startup:** Pre-warms `AppScreenCache` at launch from local SQLite (`< 5 ms`) and syncs Google *Likes*, *Playlists*, and *History* concurrently via `async`, rendering local items immediately inside `LibraryScreen` with optimistic *Like* updates.
+
+### Fixed
+- **Search suggestions jump while typing:** Fixed `OutlinedTextField` container height and `40.dp` clear-button slot (removing `animateContentSize` vertical padding shifts), switched suggestion entry to pure fade transitions, anchored autocomplete rows by slot (`sug_slot_$idx`) with matched-query highlighting, and fixed the InnerTube *Playlists* search filter parameter.
+
 ## [0.2.1] - 2026-12-31
 
 ### Fixed
@@ -57,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Google Account sign-in** via WebView cookie extraction and `SAPISIDHASH` authentication.
 - **About section & in-app updater** powered by GitHub Releases.
 
+[0.3.0]: https://github.com/como-cuando-que/rust-music/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/como-cuando-que/rust-music/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/como-cuando-que/rust-music/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/como-cuando-que/rust-music/compare/v0.1.0...v0.1.1

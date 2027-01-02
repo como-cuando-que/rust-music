@@ -563,8 +563,12 @@ class PlaybackController(
             if (liked != null) {
                 if (liked) {
                     AppScreenCache.sessionUnlikedIds.remove(track.videoId)
+                    AppScreenCache.libraryLiked = listOf(track) +
+                        AppScreenCache.libraryLiked.orEmpty().filterNot { it.videoId == track.videoId }
                 } else {
                     AppScreenCache.sessionUnlikedIds.add(track.videoId)
+                    AppScreenCache.libraryLiked = AppScreenCache.libraryLiked
+                        ?.filterNot { it.videoId == track.videoId }
                 }
                 _state.update { it.copy(isCurrentLiked = liked) }
             }

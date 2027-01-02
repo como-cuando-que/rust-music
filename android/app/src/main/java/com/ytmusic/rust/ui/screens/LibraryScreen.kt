@@ -31,6 +31,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -79,6 +80,8 @@ import com.ytmusic.rust.ui.theme.YtSurfaceVariant
 import com.ytmusic.rust.ui.theme.YtTextPrimary
 import com.ytmusic.rust.ui.theme.YtTextSecondary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.ytmusic_core.AccountInfo
@@ -108,12 +111,15 @@ fun LibraryScreen(
     onOpenArtist: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val hasInitialCache = AppScreenCache.libraryLiked != null &&
+        AppScreenCache.libraryLoadedAuthVersion == authVersion
     var selectedTab by remember { mutableIntStateOf(AppScreenCache.librarySelectedTab) } // 0 = Me gusta, 1 = Playlists, 2 = Historial
     var liked by remember { mutableStateOf(AppScreenCache.libraryLiked.orEmpty()) }
     var remotePlaylists by remember { mutableStateOf(AppScreenCache.libraryRemotePlaylists.orEmpty()) }
     var playlists by remember { mutableStateOf(AppScreenCache.libraryLocalPlaylists.orEmpty()) }
     var history by remember { mutableStateOf(AppScreenCache.libraryHistory.orEmpty()) }
-    var isLoading by remember { mutableStateOf(false) }
+    var isLoading by remember { mutableStateOf(!hasInitialCache) }
+    var isSyncingRemote by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
@@ -123,43 +129,88 @@ fun LibraryScreen(
 
     fun reload(isPullRefresh: Boolean = false) {
         scope.launch {
-            if (isPullRefresh) isRefreshing = true else isLoading = true
-            withContext(Dispatchers.IO) {
-                val localPls = runCatching { engine.getLocalPlaylists() }.getOrDefault(emptyList())
-                val localHist = runCatching { engine.getPlayHistory(100u) }.getOrDefault(emptyList())
+            val hadAnyVisibleContent = liked.isNotEmpty() ||
+                remotePlaylists.isNotEmpty() ||
+                playlists.isNotEmpty() ||
+                history.isNotEmpty()
+            if (isPullRefresh) {
+                isRefreshing = true
+            } else if (!hadAnyVisibleContent) {
+                isLoading = true
+            }
 
-                val mergedLiked: List<Track>
-                val mergedRemPls: List<BrowseCard>
-                val mergedHist: List<Track>
-                if (accountInfo.signedIn) {
-                    val remLiked = runCatching { engine.getRemoteLikedTracks() }.getOrDefault(emptyList())
-                    val remPls = runCatching { engine.getRemotePlaylists() }.getOrDefault(emptyList())
-                    val remHist = runCatching { engine.getRemoteHistory() }.getOrDefault(emptyList())
-                    val localLiked = runCatching { engine.getLikedTracks() }.getOrDefault(emptyList())
-                    val unliked = AppScreenCache.sessionUnlikedIds
+            // Phase 1: Instant local SQLite read (<5ms) so Library never sits blank waiting on network
+            val (localLikedSnap, localPlsSnap, localHistSnap) = withContext(Dispatchers.IO) {
+                val unliked = AppScreenCache.sessionUnlikedIds
+                val locLiked = runCatching { engine.getLikedTracks() }
+                    .getOrDefault(emptyList())
+                    .filterNot { it.videoId in unliked }
+                val locPls = runCatching { engine.getLocalPlaylists() }.getOrDefault(emptyList())
+                val locHist = runCatching { engine.getPlayHistory(100u) }.getOrDefault(emptyList())
+                Triple(locLiked, locPls, locHist)
+            }
 
-                    mergedLiked = (localLiked + remLiked.filterNot { it.videoId in unliked }).distinctBy { it.videoId }
-                    mergedRemPls = remPls
-                    mergedHist = (localHist + remHist).distinctBy { it.videoId }
-                } else {
-                    val localLiked = runCatching { engine.getLikedTracks() }.getOrDefault(emptyList())
-                    mergedLiked = localLiked
-                    mergedRemPls = emptyList()
-                    mergedHist = localHist
-                }
-                liked = mergedLiked
-                remotePlaylists = mergedRemPls
-                playlists = localPls
-                history = mergedHist
+            val prelimLiked = (localLikedSnap + liked.filterNot { it.videoId in AppScreenCache.sessionUnlikedIds })
+                .distinctBy { it.videoId }
+            val prelimHist = (localHistSnap + history).distinctBy { it.videoId }
+            liked = prelimLiked
+            playlists = localPlsSnap
+            history = prelimHist
+            AppScreenCache.libraryLiked = prelimLiked
+            AppScreenCache.libraryLocalPlaylists = localPlsSnap
+            AppScreenCache.libraryHistory = prelimHist
 
-                AppScreenCache.libraryLiked = mergedLiked
-                AppScreenCache.libraryRemotePlaylists = mergedRemPls
-                AppScreenCache.libraryLocalPlaylists = localPls
-                AppScreenCache.libraryHistory = mergedHist
+            if (!accountInfo.signedIn) {
+                remotePlaylists = emptyList()
+                AppScreenCache.libraryRemotePlaylists = emptyList()
                 AppScreenCache.libraryLoadedAuthVersion = authVersion
                 AppScreenCache.libraryLoadedRefreshVersion = refreshTrigger
+                isLoading = false
+                isSyncingRemote = false
+                isRefreshing = false
+                return@launch
             }
+
+            // If local SQLite already gave us visible items, unblock the UI immediately while syncing remote in parallel
+            if (prelimLiked.isNotEmpty() || localPlsSnap.isNotEmpty() || prelimHist.isNotEmpty() || remotePlaylists.isNotEmpty()) {
+                isLoading = false
+            }
+            isSyncingRemote = true
+
+            // Phase 2: Fetch all 3 remote Google endpoints CONCURRENTLY instead of sequentially
+            val (remLiked, remPls, remHist) = withContext(Dispatchers.IO) {
+                coroutineScope {
+                    val dLiked = async { runCatching { engine.getRemoteLikedTracks() }.getOrNull() }
+                    val dPls = async { runCatching { engine.getRemotePlaylists() }.getOrNull() }
+                    val dHist = async { runCatching { engine.getRemoteHistory() }.getOrNull() }
+                    Triple(dLiked.await(), dPls.await(), dHist.await())
+                }
+            }
+
+            val unliked = AppScreenCache.sessionUnlikedIds
+            val freshLocalLiked = withContext(Dispatchers.IO) {
+                runCatching { engine.getLikedTracks() }.getOrDefault(localLikedSnap)
+            }
+            val mergedLiked = (freshLocalLiked + remLiked.orEmpty())
+                .filterNot { it.videoId in unliked }
+                .distinctBy { it.videoId }
+            val mergedRemPls = remPls ?: remotePlaylists
+            val mergedHist = (localHistSnap + remHist.orEmpty() + history).distinctBy { it.videoId }
+
+            liked = mergedLiked
+            remotePlaylists = mergedRemPls
+            playlists = localPlsSnap
+            history = mergedHist
+
+            AppScreenCache.libraryLiked = mergedLiked
+            AppScreenCache.libraryRemotePlaylists = mergedRemPls
+            AppScreenCache.libraryLocalPlaylists = localPlsSnap
+            AppScreenCache.libraryHistory = mergedHist
+            AppScreenCache.libraryLoadedAuthVersion = authVersion
+            AppScreenCache.libraryLoadedRefreshVersion = refreshTrigger
+
             isLoading = false
+            isSyncingRemote = false
             isRefreshing = false
         }
     }
@@ -176,15 +227,19 @@ fun LibraryScreen(
 
     LaunchedEffect(authVersion, refreshTrigger) {
         createOnGoogle = accountInfo.signedIn
+        // Immediately reflect any pre-warmed or optimistically updated AppScreenCache items
+        AppScreenCache.libraryLiked?.let { liked = it }
+        AppScreenCache.libraryRemotePlaylists?.let { remotePlaylists = it }
+        AppScreenCache.libraryLocalPlaylists?.let { playlists = it }
+        AppScreenCache.libraryHistory?.let { history = it }
+
         val isCacheFresh = AppScreenCache.libraryLiked != null &&
+            (!accountInfo.signedIn || AppScreenCache.libraryRemotePlaylists != null) &&
             AppScreenCache.libraryLoadedAuthVersion == authVersion &&
             AppScreenCache.libraryLoadedRefreshVersion == refreshTrigger
         if (isCacheFresh) {
-            liked = AppScreenCache.libraryLiked.orEmpty()
-            remotePlaylists = AppScreenCache.libraryRemotePlaylists.orEmpty()
-            playlists = AppScreenCache.libraryLocalPlaylists.orEmpty()
-            history = AppScreenCache.libraryHistory.orEmpty()
             isLoading = false
+            isSyncingRemote = false
         } else {
             reload()
         }
@@ -218,13 +273,29 @@ fun LibraryScreen(
                     fontWeight = FontWeight.Bold
                 )
                 if (accountInfo.signedIn) {
-                    Text(
-                        text = "Sincronizado con ${accountInfo.name ?: "tu cuenta de Google"}",
-                        color = YtRed,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (isSyncingRemote) {
+                                "Sincronizando con ${accountInfo.name ?: "Google"}…"
+                            } else {
+                                "Sincronizado con ${accountInfo.name ?: "tu cuenta de Google"}"
+                            },
+                            color = YtRed,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isSyncingRemote) {
+                            CircularProgressIndicator(
+                                color = YtRed,
+                                strokeWidth = 1.6.dp,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
+                    }
                 }
             }
             IconButton(onClick = { reload() }) {
@@ -326,7 +397,13 @@ fun LibraryScreen(
 
         Spacer(Modifier.height(8.dp))
 
-        if (isLoading && liked.isEmpty() && remotePlaylists.isEmpty() && playlists.isEmpty() && history.isEmpty()) {
+        val activeTabEmptyAndLoading = (isLoading || isSyncingRemote) && when (selectedTab) {
+            0 -> liked.isEmpty()
+            1 -> remotePlaylists.isEmpty() && playlists.isEmpty()
+            else -> history.isEmpty()
+        }
+
+        if (activeTabEmptyAndLoading) {
             CenteredLoading()
         } else PullToRefreshBox(
             isRefreshing = isRefreshing,

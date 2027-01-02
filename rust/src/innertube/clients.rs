@@ -92,6 +92,6 @@ pub fn search_filter_params(filter: SearchFilter) -> Option<&'static str> {
         SearchFilter::Videos => Some("EgWKAQIQAWoSEAUQAxAJEA4QBBAKEBAQFRAR"),
         SearchFilter::Albums => Some("EgWKAQIYAWoSEAUQAxAJEA4QBBAKEBAQFRAR"),
         SearchFilter::Artists => Some("EgWKAQIgAWoSEAUQAxAJEA4QBBAKEBAQFRAR"),
-        SearchFilter::Playlists => Some("EgeKAQQoAEABahIQBRADEAkQDhAEEAoQEBAVEBE%3D"),
+        SearchFilter::Playlists => Some("EgWKAQIoAWoSEAUQAxAJEA4QBBAKEBAQFRAR"),
     }
 }

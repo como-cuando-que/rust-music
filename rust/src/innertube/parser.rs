@@ -94,13 +94,34 @@ fn looks_like_year(s: &str) -> bool {
     t.len() == 4 && t.chars().all(|c| c.is_ascii_digit())
 }
 
-fn page_type_to_kind(page_type: &str) -> ItemKind {
+fn page_type_to_kind(page_type: &str) -> Option<ItemKind> {
     match page_type {
-        "MUSIC_PAGE_TYPE_ALBUM" | "MUSIC_PAGE_TYPE_AUDIOBOOK" => ItemKind::Album,
-        "MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL" => ItemKind::Artist,
-        "MUSIC_PAGE_TYPE_PLAYLIST" => ItemKind::Playlist,
-        _ => ItemKind::Playlist,
+        "MUSIC_PAGE_TYPE_ALBUM" | "MUSIC_PAGE_TYPE_AUDIOBOOK" => Some(ItemKind::Album),
+        "MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL" => Some(ItemKind::Artist),
+        "MUSIC_PAGE_TYPE_PLAYLIST" => Some(ItemKind::Playlist),
+        "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"
+        | "MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE" => None,
+        "" => Some(ItemKind::Playlist),
+        _ => None,
     }
+}
+
+fn is_non_music_subtitle(subtitle: &str) -> bool {
+    let lower = subtitle.trim().to_lowercase();
+    lower.starts_with("episodio")
+        || lower.starts_with("episode")
+        || lower.starts_with("podcast")
+        || lower.starts_with("perfil")
+        || lower.starts_with("profile")
+}
+
+fn is_non_music_shelf_title(title: &str) -> bool {
+    let lower = title.trim().to_lowercase();
+    lower == "episodios"
+        || lower == "episodes"
+        || lower == "podcasts"
+        || lower == "perfiles"
+        || lower == "profiles"
 }
 
 fn has_explicit_badge(item: &Value) -> bool {
@@ -203,12 +224,19 @@ fn parse_two_row_item(item: &Value) -> Option<BrowseCard> {
             .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
             .and_then(|v| v.as_str())
             .unwrap_or("");
+        if is_non_music_subtitle(&subtitle) && pt != "MUSIC_PAGE_TYPE_ARTIST" {
+            return None;
+        }
+        let kind = page_type_to_kind(pt)?;
         let pid = item
             .pointer("/thumbnailOverlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchPlaylistEndpoint/playlistId")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
-        (page_type_to_kind(pt), None, bid, pid)
+        (kind, None, bid, pid)
     } else if let Some(w) = watch_ep {
+        if is_non_music_subtitle(&subtitle) {
+            return None;
+        }
         let vid = w.get("videoId").and_then(|v| v.as_str()).map(|s| s.to_string());
         let pid = w.get("playlistId").and_then(|v| v.as_str()).map(|s| s.to_string());
         let vtype = w
@@ -303,15 +331,33 @@ fn parse_responsive_list_card(item: &Value) -> Option<BrowseCard> {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
+    let vtype = col0
+        .pointer("/runs/0/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+        .or_else(|| {
+            item.pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+        })
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
     let kind = if video_id.is_some() {
+        if is_non_music_subtitle(&subtitle) {
+            return None;
+        }
         let lower_sub = subtitle.to_lowercase();
-        if lower_sub.starts_with("vídeo") || lower_sub.starts_with("video") {
+        if vtype.contains("OMV")
+            || vtype.contains("UGC")
+            || lower_sub.starts_with("vídeo")
+            || lower_sub.starts_with("video")
+        {
             ItemKind::Video
         } else {
             ItemKind::Song
         }
     } else if browse_id.is_some() {
-        page_type_to_kind(page_type)
+        if is_non_music_subtitle(&subtitle) && page_type != "MUSIC_PAGE_TYPE_ARTIST" {
+            return None;
+        }
+        page_type_to_kind(page_type)?
     } else {
         return None;
     };
@@ -546,6 +592,9 @@ fn parse_section_list(sections: &[Value]) -> Vec<Shelf> {
         } else if let Some(ms) = sec.get("musicShelfRenderer") {
             flush_loose(&mut loose_items, &mut shelves);
             let title = ms.get("title").map(join_runs).unwrap_or_default();
+            if is_non_music_shelf_title(&title) {
+                continue;
+            }
             let contents = ms
                 .get("contents")
                 .and_then(|v| v.as_array())
@@ -635,7 +684,11 @@ fn parse_music_card_shelf(card: &Value) -> Option<BrowseCard> {
     if title.is_empty() {
         return None;
     }
-    let subtitle = card.get("subtitle").map(join_runs).unwrap_or_default();
+    let subtitle_val = card.get("subtitle");
+    let subtitle = subtitle_val.map(join_runs).unwrap_or_default();
+    if is_non_music_subtitle(&subtitle) {
+        return None;
+    }
     let thumbnail_url = best_thumbnail(card);
 
     let nav = title_val
@@ -645,20 +698,77 @@ fn parse_music_card_shelf(card: &Value) -> Option<BrowseCard> {
     let browse_ep = nav.and_then(|n| n.get("browseEndpoint"));
     let watch_ep = nav.and_then(|n| n.get("watchEndpoint"));
 
+    let button_playlist_id = card
+        .get("buttons")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter().find_map(|b| {
+                b.pointer("/buttonRenderer/command/watchPlaylistEndpoint/playlistId")
+                    .or_else(|| b.pointer("/musicPlayButtonRenderer/playNavigationEndpoint/watchPlaylistEndpoint/playlistId"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+        });
+
     let (kind, video_id, browse_id, playlist_id) = if let Some(b) = browse_ep {
         let bid = b.get("browseId").and_then(|v| v.as_str()).map(|s| s.to_string());
         let pt = b
             .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        (page_type_to_kind(pt), None, bid, None)
+        let kind = page_type_to_kind(pt)?;
+        (kind, None, bid, button_playlist_id)
     } else if let Some(w) = watch_ep {
         let vid = w.get("videoId").and_then(|v| v.as_str()).map(|s| s.to_string());
-        let pid = w.get("playlistId").and_then(|v| v.as_str()).map(|s| s.to_string());
-        (ItemKind::Song, vid, None, pid)
+        let pid = w
+            .get("playlistId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or(button_playlist_id);
+        let vtype = w
+            .pointer("/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let lower_sub = subtitle.to_lowercase();
+        let kind = if vtype.contains("OMV")
+            || vtype.contains("UGC")
+            || lower_sub.starts_with("vídeo")
+            || lower_sub.starts_with("video")
+        {
+            ItemKind::Video
+        } else {
+            ItemKind::Song
+        };
+        (kind, vid, None, pid)
     } else {
         return None;
     };
+
+    let subtitle_runs = subtitle_val
+        .and_then(|t| t.get("runs"))
+        .and_then(|v| v.as_array());
+
+    let duration_text = subtitle_runs.and_then(|arr| {
+        arr.iter()
+            .filter_map(|r| r.get("text").and_then(|v| v.as_str()))
+            .find(|s| looks_like_duration(s))
+            .map(|s| s.trim().to_string())
+    });
+
+    let artist_browse_id = subtitle_runs.and_then(|runs| {
+        runs.iter().find_map(|r| {
+            let pt = r
+                .pointer("/navigationEndpoint/browseEndpoint/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
+                .and_then(|v| v.as_str())?;
+            if pt == "MUSIC_PAGE_TYPE_ARTIST" || pt == "MUSIC_PAGE_TYPE_USER_CHANNEL" {
+                r.pointer("/navigationEndpoint/browseEndpoint/browseId")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            } else {
+                None
+            }
+        })
+    });
 
     Some(BrowseCard {
         kind,
@@ -668,8 +778,8 @@ fn parse_music_card_shelf(card: &Value) -> Option<BrowseCard> {
         browse_id,
         playlist_id,
         thumbnail_url,
-        duration_text: None,
-        artist_browse_id: None,
+        duration_text,
+        artist_browse_id,
     })
 }
 
@@ -762,10 +872,303 @@ pub fn parse_search(json: &Value, query: &str) -> SearchResult {
         sec.get("musicShelfRenderer").and_then(extract_continuation)
     });
 
+    let mut shelves = parse_section_list(contents);
+    if !query.trim().is_empty() {
+        for shelf in &mut shelves {
+            if !is_top_result_shelf_title(&shelf.title) && shelf.items.len() > 1 {
+                rank_cards_for_query(&mut shelf.items, query);
+            }
+        }
+    }
+
     SearchResult {
         query: query.to_string(),
-        shelves: parse_section_list(contents),
+        shelves,
         continuation: extract_continuation(sl).or(shelf_continuation),
+    }
+}
+
+fn is_top_result_shelf_title(title: &str) -> bool {
+    let lower = title.trim().to_lowercase();
+    lower.contains("resultado principal") || lower.contains("top result") || lower.contains("mejor resultado")
+}
+
+fn normalize_for_match(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_space = true;
+    for ch in input.chars() {
+        let folded = match ch {
+            'á' | 'à' | 'ä' | 'â' | 'ã' | 'Á' | 'À' | 'Ä' | 'Â' | 'Ã' => 'a',
+            'é' | 'è' | 'ë' | 'ê' | 'É' | 'È' | 'Ë' | 'Ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' | 'Í' | 'Ì' | 'Ï' | 'Î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' | 'Ó' | 'Ò' | 'Ö' | 'Ô' | 'Õ' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' | 'Ú' | 'Ù' | 'Ü' | 'Û' => 'u',
+            'ñ' | 'Ñ' => 'n',
+            'ç' | 'Ç' => 'c',
+            c if c.is_alphanumeric() => c.to_lowercase().next().unwrap_or(c),
+            _ => ' ',
+        };
+        if folded == ' ' {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(folded);
+            prev_space = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+pub fn score_card_relevance(card: &BrowseCard, norm_query: &str, query_tokens: &[&str], original_idx: usize) -> i32 {
+    if norm_query.is_empty() {
+        return -(original_idx as i32);
+    }
+    let norm_title = normalize_for_match(&card.title);
+    let norm_sub = normalize_for_match(&card.subtitle);
+    let combined = format!("{norm_title} {norm_sub}");
+
+    let mut score: i32 = (60 - (original_idx as i32 * 4)).max(0);
+
+    if norm_title == norm_query {
+        score += 110;
+    } else if norm_title.starts_with(norm_query) {
+        score += 75;
+    } else if norm_title.contains(norm_query) {
+        score += 50;
+    }
+
+    if norm_sub.contains(norm_query) {
+        score += 45;
+    }
+
+    if !query_tokens.is_empty() {
+        let mut matched_in_title = 0usize;
+        let mut matched_anywhere = 0usize;
+        for &tok in query_tokens {
+            if norm_title.split_whitespace().any(|w| w == tok || w.starts_with(tok)) {
+                matched_in_title += 1;
+                matched_anywhere += 1;
+            } else if combined.split_whitespace().any(|w| w == tok || w.starts_with(tok)) {
+                matched_anywhere += 1;
+            }
+        }
+        score += ((matched_anywhere * 90) / query_tokens.len()) as i32;
+        score += ((matched_in_title * 35) / query_tokens.len()) as i32;
+        if matched_anywhere == query_tokens.len() {
+            score += 40;
+        }
+    }
+
+    if card.kind == ItemKind::Song {
+        score += 18;
+    }
+
+    const NOISE_TERMS: &[&str] = &[
+        "karaoke",
+        "tribute",
+        "tributo",
+        "ringtone",
+        "8d audio",
+        "sped up",
+        "slowed",
+        "nightcore",
+        "made famous by",
+        "instrumental version",
+    ];
+    for &noise in NOISE_TERMS {
+        if !norm_query.contains(noise) && (norm_title.contains(noise) || norm_sub.contains(noise)) {
+            score -= 95;
+        }
+    }
+    for &soft_noise in &["cover", "live", "en vivo", "remix"] {
+        if !norm_query.contains(soft_noise) && norm_title.contains(soft_noise) {
+            score -= 28;
+        }
+    }
+
+    score
+}
+
+pub fn rank_cards_for_query(cards: &mut [BrowseCard], query: &str) {
+    let norm_q = normalize_for_match(query);
+    if norm_q.is_empty() || cards.len() <= 1 {
+        return;
+    }
+    let q_tokens: Vec<&str> = norm_q.split_whitespace().filter(|t| !t.is_empty()).collect();
+    let mut scored: Vec<(i32, usize, BrowseCard)> = cards
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(idx, c)| {
+            let s = score_card_relevance(&c, &norm_q, &q_tokens, idx);
+            (s, idx, c)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    for (dst, (_, _, card)) in cards.iter_mut().zip(scored.into_iter()) {
+        *dst = card;
+    }
+}
+
+fn card_dedup_key(card: &BrowseCard) -> String {
+    if let Some(ref vid) = card.video_id {
+        if !vid.is_empty() {
+            return format!("v:{vid}");
+        }
+    }
+    if let Some(ref bid) = card.browse_id {
+        if !bid.is_empty() {
+            return format!("b:{bid}");
+        }
+    }
+    format!("k:{:?}:{}", card.kind, card.title.trim().to_lowercase())
+}
+
+pub fn merge_and_organize_all_search(
+    mut all_res: SearchResult,
+    songs_res: Option<SearchResult>,
+    query: &str,
+) -> SearchResult {
+    let norm_q = normalize_for_match(query);
+    let q_tokens: Vec<&str> = norm_q.split_whitespace().filter(|t| !t.is_empty()).collect();
+
+    let mut top_shelf: Option<Shelf> = None;
+    let mut songs_shelf: Option<Shelf> = None;
+    let mut artists_shelf: Option<Shelf> = None;
+    let mut albums_shelf: Option<Shelf> = None;
+    let mut videos_shelf: Option<Shelf> = None;
+    let mut playlists_shelf: Option<Shelf> = None;
+    let mut other_shelves: Vec<Shelf> = Vec::new();
+
+    for shelf in all_res.shelves.drain(..) {
+        if shelf.items.is_empty() || is_non_music_shelf_title(&shelf.title) {
+            continue;
+        }
+        let lower = shelf.title.trim().to_lowercase();
+        if top_shelf.is_none() && is_top_result_shelf_title(&lower) {
+            top_shelf = Some(shelf);
+        } else if songs_shelf.is_none() && (lower.contains("cancion") || lower.contains("canción") || lower.contains("song")) {
+            songs_shelf = Some(shelf);
+        } else if artists_shelf.is_none() && (lower.contains("artista") || lower.contains("artist")) {
+            artists_shelf = Some(shelf);
+        } else if albums_shelf.is_none() && (lower.contains("álbum") || lower.contains("album")) {
+            albums_shelf = Some(shelf);
+        } else if videos_shelf.is_none() && (lower.contains("vídeo") || lower.contains("video")) {
+            videos_shelf = Some(shelf);
+        } else if playlists_shelf.is_none() && (lower.contains("playlist") || lower.contains("lista")) {
+            playlists_shelf = Some(shelf);
+        } else {
+            other_shelves.push(shelf);
+        }
+    }
+
+    let mut seen_top_keys = std::collections::HashSet::new();
+    if let Some(ref ts) = top_shelf {
+        if let Some(first) = ts.items.first() {
+            seen_top_keys.insert(card_dedup_key(first));
+        }
+    }
+
+    // Enrich Songs shelf with parallel official Songs search so "Todo" shows rich studio tracks
+    let mut songs_continuation: Option<String> = None;
+    let mut extra_overflow_songs: Vec<BrowseCard> = Vec::new();
+    if let Some(sr) = songs_res {
+        songs_continuation = sr.continuation;
+        let mut merged_songs: Vec<BrowseCard> = Vec::new();
+        let mut seen_songs = seen_top_keys.clone();
+
+        if let Some(existing) = songs_shelf.take() {
+            for item in existing.items {
+                if seen_songs.insert(card_dedup_key(&item)) {
+                    merged_songs.push(item);
+                }
+            }
+        }
+        for s in sr.shelves {
+            for item in s.items {
+                if seen_songs.insert(card_dedup_key(&item)) {
+                    merged_songs.push(item);
+                }
+            }
+        }
+        rank_cards_for_query(&mut merged_songs, query);
+
+        // If InnerTube omitted a Top Result card, promote the #1 high-confidence exact match
+        if top_shelf.is_none() {
+            if let Some(best) = merged_songs.first() {
+                let best_score = score_card_relevance(best, &norm_q, &q_tokens, 0);
+                if best_score >= 165 {
+                    let promoted = merged_songs.remove(0);
+                    seen_top_keys.insert(card_dedup_key(&promoted));
+                    top_shelf = Some(Shelf {
+                        title: "Resultado principal".to_string(),
+                        items: vec![promoted],
+                        is_list: true,
+                    });
+                }
+            }
+        }
+
+        if merged_songs.len() > 8 {
+            extra_overflow_songs = merged_songs.split_off(8);
+        }
+        if !merged_songs.is_empty() {
+            songs_shelf = Some(Shelf {
+                title: "Canciones".to_string(),
+                items: merged_songs,
+                is_list: true,
+            });
+        }
+    }
+
+    let exact_artist_query = artists_shelf
+        .as_ref()
+        .and_then(|s| s.items.first())
+        .map(|a| normalize_for_match(&a.title) == norm_q)
+        .unwrap_or(false);
+
+    let mut ordered: Vec<Shelf> = Vec::with_capacity(8);
+    if let Some(ts) = top_shelf {
+        ordered.push(ts);
+    }
+    if exact_artist_query {
+        if let Some(ar) = artists_shelf.take() {
+            ordered.push(ar);
+        }
+    }
+    if let Some(ss) = songs_shelf {
+        ordered.push(ss);
+    }
+    if let Some(ar) = artists_shelf {
+        ordered.push(ar);
+    }
+    if let Some(al) = albums_shelf {
+        ordered.push(al);
+    }
+    if let Some(vi) = videos_shelf {
+        ordered.push(vi);
+    }
+    if let Some(pl) = playlists_shelf {
+        ordered.push(pl);
+    }
+    ordered.extend(other_shelves);
+    if !extra_overflow_songs.is_empty() {
+        ordered.push(Shelf {
+            title: "Más canciones".to_string(),
+            items: extra_overflow_songs,
+            is_list: true,
+        });
+    }
+
+    SearchResult {
+        query: query.to_string(),
+        shelves: ordered,
+        continuation: songs_continuation.or(all_res.continuation),
     }
 }
 
@@ -1296,5 +1699,27 @@ mod tests {
             normalize_thumb_url("https://i.ytimg.com/vi/abc/hqdefault.jpg"),
             "https://i.ytimg.com/vi/abc/hqdefault.jpg"
         );
+    }
+
+    #[test]
+    fn test_search_ranking_and_accent_folding() {
+        let mk = |kind: ItemKind, title: &str, subtitle: &str, vid: &str| BrowseCard {
+            kind,
+            title: title.to_string(),
+            subtitle: subtitle.to_string(),
+            video_id: Some(vid.to_string()),
+            browse_id: None,
+            playlist_id: None,
+            thumbnail_url: None,
+            duration_text: Some("4:00".to_string()),
+            artist_browse_id: None,
+        };
+        let mut items = vec![
+            mk(ItemKind::Video, "Tití Me Preguntó (Karaoke Version)", "Vídeo • Karaoke Hits", "v_kar"),
+            mk(ItemKind::Song, "Tití Me Preguntó (8D Audio Sped Up)", "Canción • Remix Lab", "v_8d"),
+            mk(ItemKind::Song, "Tití Me Preguntó", "Canción • Bad Bunny • Un Verano Sin Ti", "v_real"),
+        ];
+        rank_cards_for_query(&mut items, "titi me pregunto bad bunny");
+        assert_eq!(items[0].video_id.as_deref(), Some("v_real"));
     }
 }

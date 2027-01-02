@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -28,6 +29,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -119,6 +121,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -126,6 +129,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -716,8 +721,12 @@ fun FullPlayerScreen(
     var lyricsError by remember { mutableStateOf<String?>(null) }
     var lyricsOverrideProvider by remember { mutableStateOf<String?>(null) }
     var lyricsReloadTick by remember { mutableIntStateOf(0) }
-    var providerCandidates by remember(track.videoId) { mutableStateOf<List<LyricsProviderCandidate>>(emptyList()) }
-    var probingProviders by remember(track.videoId) { mutableStateOf(false) }
+    var providerCandidates by remember(track.videoId) {
+        mutableStateOf(buildInitialProviderCandidates(settings))
+    }
+    var pendingProviderIds by remember(track.videoId) { mutableStateOf<Set<String>>(emptySet()) }
+    var providersProbedForKey by remember(track.videoId) { mutableStateOf<String?>(null) }
+    val probingProviders = pendingProviderIds.isNotEmpty()
     var lyricsLoadedVideoId by remember { mutableStateOf<String?>(null) }
 
     var isDragging by remember { mutableStateOf(false) }
@@ -798,27 +807,60 @@ fun FullPlayerScreen(
         }
     }
 
-    LaunchedEffect(showLyricsSheet, showProviderDialog, track.videoId, lyricsReloadTick) {
-        if (!showLyricsSheet && !showProviderDialog) return@LaunchedEffect
-        if (providerCandidates.isNotEmpty() && !showProviderDialog) return@LaunchedEffect
-        if (probingProviders) return@LaunchedEffect
-        val reqVideoId = track.videoId
-        probingProviders = true
-        val fullOpts = settings.toLyricsQueryOptions(overrideProvider = null)
-        val list = withContext(Dispatchers.IO) {
-            runCatching {
-                engine.probeAllLyricsProviders(
-                    track.videoId,
-                    track.title,
-                    track.artistDisplay,
-                    track.durationMs,
-                    fullOpts
-                )
-            }.getOrDefault(emptyList())
+    LaunchedEffect(
+        showLyricsSheet,
+        showProviderDialog,
+        settings.preloadLyrics,
+        track.videoId,
+        lyricsReloadTick,
+        settings.providerOrder,
+        settings.paxsenixApiKey,
+        settings.betterLyricsApiUrl,
+        settings.betterLyricsApiKey,
+        settings.simpMusicApiUrl
+    ) {
+        val eagerOpen = showLyricsSheet || showProviderDialog
+        if (!eagerOpen && !settings.preloadLyrics) return@LaunchedEffect
+        val probeSignature = "${track.videoId}|$lyricsReloadTick|${settings.providerOrder.joinToString(",")}|" +
+            "${settings.paxsenixApiKey.isNotBlank()}|${settings.betterLyricsApiUrl}|${settings.betterLyricsApiKey.isNotBlank()}|${settings.simpMusicApiUrl}"
+        if (providersProbedForKey == probeSignature) return@LaunchedEffect
+
+        if (!eagerOpen) {
+            delay(450L)
         }
-        if (reqVideoId == track.videoId) {
-            providerCandidates = list
-            probingProviders = false
+        val reqVideoId = track.videoId
+        val initial = buildInitialProviderCandidates(settings)
+        providerCandidates = initial
+        val toProbe = initial.filterNot { it.requiresConfig }.map { it.providerId }
+        pendingProviderIds = toProbe.toSet()
+        providersProbedForKey = probeSignature
+
+        val fullOpts = settings.toLyricsQueryOptions(overrideProvider = null)
+        kotlinx.coroutines.coroutineScope {
+            for (pid in toProbe) {
+                launch(Dispatchers.IO) {
+                    val cand = runCatching {
+                        engine.probeLyricsProvider(
+                            reqVideoId,
+                            track.title,
+                            track.artistDisplay,
+                            track.durationMs,
+                            pid,
+                            fullOpts
+                        )
+                    }.getOrNull()
+                    withContext(Dispatchers.Main.immediate) {
+                        if (reqVideoId == track.videoId) {
+                            if (cand != null) {
+                                providerCandidates = providerCandidates.map { existing ->
+                                    if (existing.providerId == pid) cand else existing
+                                }
+                            }
+                            pendingProviderIds = pendingProviderIds - pid
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2073,7 +2115,8 @@ fun FullPlayerScreen(
                             )
                             .clickable {
                                 engine.clearLyricsCache()
-                                providerCandidates = emptyList()
+                                providersProbedForKey = null
+                                providerCandidates = buildInitialProviderCandidates(settings)
                                 lyricsReloadTick++
                             },
                         contentAlignment = Alignment.Center
@@ -2111,104 +2154,147 @@ fun FullPlayerScreen(
                     lyricsResult != null -> {
                         val lr = lyricsResult!!
                         val useWordSync = lr.isWordSynced && settings.wordByWordKaraoke
-                        var finePosMs by remember { mutableLongStateOf(positionMs) }
+                        var smoothPosMs by remember(track.videoId) { mutableLongStateOf(getCurrentPositionMs()) }
+                        val latestExternalPos by rememberUpdatedState(positionMs)
 
-                        LaunchedEffect(useWordSync, state.isPlaying, track.videoId) {
-                            finePosMs = getCurrentPositionMs()
-                            if (useWordSync && state.isPlaying) {
+                        LaunchedEffect(lr.isSynced, state.isPlaying, track.videoId) {
+                            var anchorMediaMs = getCurrentPositionMs()
+                            var anchorWallMs = SystemClock.elapsedRealtime()
+                            var lastExternalSeen = latestExternalPos
+                            smoothPosMs = anchorMediaMs
+                            if (lr.isSynced && state.isPlaying) {
+                                var lastResyncWallMs = anchorWallMs
                                 while (isActive) {
-                                    finePosMs = getCurrentPositionMs()
-                                    delay(80L)
+                                    withFrameNanos { }
+                                    val nowWall = SystemClock.elapsedRealtime()
+                                    val extPos = latestExternalPos
+                                    if (abs(extPos - lastExternalSeen) > 240L) {
+                                        lastExternalSeen = extPos
+                                        anchorMediaMs = extPos
+                                        anchorWallMs = nowWall
+                                        lastResyncWallMs = nowWall
+                                        smoothPosMs = extPos
+                                        continue
+                                    }
+                                    lastExternalSeen = extPos
+
+                                    if (nowWall - lastResyncWallMs >= 240L) {
+                                        val actual = getCurrentPositionMs()
+                                        val predicted = anchorMediaMs + (nowWall - anchorWallMs)
+                                        val drift = actual - predicted
+                                        anchorMediaMs = if (abs(drift) > 200L) {
+                                            actual
+                                        } else {
+                                            (predicted + (drift * 0.35f).toLong()).coerceAtLeast(smoothPosMs)
+                                        }
+                                        anchorWallMs = nowWall
+                                        lastResyncWallMs = nowWall
+                                    }
+                                    val nextPos = anchorMediaMs + (nowWall - anchorWallMs)
+                                    smoothPosMs = if (abs(nextPos - smoothPosMs) > 200L) {
+                                        nextPos
+                                    } else {
+                                        maxOf(smoothPosMs, nextPos)
+                                    }
                                 }
                             }
                         }
                         LaunchedEffect(positionMs) {
-                            if (!useWordSync || !state.isPlaying) {
-                                finePosMs = positionMs
+                            if (!lr.isSynced || !state.isPlaying || abs(positionMs - smoothPosMs) > 240L) {
+                                smoothPosMs = positionMs
                             }
                         }
 
                         val listState = rememberLazyListState()
+                        var lastUserScrollMs by remember(lyricsLoadedVideoId) { mutableLongStateOf(0L) }
+                        val userScrollTracker = remember {
+                            object : NestedScrollConnection {
+                                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                                    if (source == NestedScrollSource.UserInput) {
+                                        lastUserScrollMs = SystemClock.elapsedRealtime()
+                                    }
+                                    return Offset.Zero
+                                }
+                            }
+                        }
                         LaunchedEffect(lyricsLoadedVideoId) {
                             runCatching { listState.scrollToItem(0) }
                         }
-                        val activeIdx = if (lr.isSynced) {
-                            lr.lines.indexOfLast {
-                                (it.timeMs?.toLong() ?: Long.MAX_VALUE) <= finePosMs + 180L
+                        val activeIdx by remember(lr) {
+                            derivedStateOf {
+                                if (lr.isSynced) {
+                                    val probeMs = smoothPosMs + 95L
+                                    lr.lines.indexOfLast {
+                                        (it.timeMs?.toLong() ?: Long.MAX_VALUE) <= probeMs
+                                    }
+                                } else {
+                                    -1
+                                }
                             }
-                        } else {
-                            -1
                         }
 
                         LaunchedEffect(activeIdx) {
-                            if (lr.isSynced && activeIdx >= 0) {
-                                listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+                            if (!lr.isSynced || activeIdx < 0) return@LaunchedEffect
+                            if (SystemClock.elapsedRealtime() - lastUserScrollMs < 2_200L) return@LaunchedEffect
+                            val layoutInfo = listState.layoutInfo
+                            val viewportHeight = layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset
+                            val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeIdx }
+                            if (visibleItem != null && viewportHeight > 0) {
+                                val targetTop = (viewportHeight * 0.27f).roundToInt()
+                                val delta = (visibleItem.offset - targetTop).toFloat()
+                                if (abs(delta) > 6f) {
+                                    runCatching {
+                                        listState.animateScrollBy(
+                                            value = delta,
+                                            animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                                        )
+                                    }
+                                }
+                            } else {
+                                val anchorOffset = if (viewportHeight > 0) -(viewportHeight * 0.25f).roundToInt() else 0
+                                runCatching {
+                                    listState.animateScrollToItem(activeIdx.coerceAtLeast(0), anchorOffset)
+                                }
                             }
                         }
 
                         val fontCfg = settings.lyricsFontSize
+                        val inactiveScale = (fontCfg.normalSp / fontCfg.activeSp).coerceIn(0.82f, 0.92f)
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .nestedScroll(userScrollTracker),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            itemsIndexed(lr.lines) { idx, line ->
+                            itemsIndexed(
+                                items = lr.lines,
+                                key = { idx, line -> "lyr_${idx}_${line.timeMs ?: 0UL}" }
+                            ) { idx, line ->
                                 val isActive = lr.isSynced && idx == activeIdx
+                                val isPast = lr.isSynced && activeIdx >= 0 && idx < activeIdx
                                 val lineTime = line.timeMs
-                                val clickableMod = if (lr.isSynced && lineTime != null) {
-                                    Modifier.clickable { onSeekTo(lineTime.toLong()) }
-                                } else {
-                                    Modifier
-                                }
-                                val rowHighlightMod = when {
-                                    isActive && glass -> Modifier
-                                        .fillMaxWidth()
-                                        .liquidGlass(
-                                            enabled = true,
-                                            shape = RoundedCornerShape(16.dp),
-                                            hazeState = null,
-                                            transparency = transparency,
-                                            elevated = true,
-                                            borderWidth = 0.85.dp
-                                        )
-                                        .then(clickableMod)
-                                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                                    isActive && isMaterialYou -> Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(22.dp))
-                                        .background(coverPalette!!.primaryContainer.copy(alpha = 0.55f))
-                                        .then(clickableMod)
-                                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                                    else -> Modifier
-                                        .fillMaxWidth()
-                                        .then(clickableMod)
-                                        .padding(horizontal = 12.dp, vertical = 3.dp)
-                                }
-
-                                Box(modifier = rowHighlightMod) {
-                                    if (isActive && useWordSync && line.words.isNotEmpty()) {
-                                        KaraokeLineText(
-                                            line = line,
-                                            posMs = finePosMs,
-                                            fontSizeSp = fontCfg.activeSp,
-                                            lineHeightSp = fontCfg.lineHeightSp,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                    } else {
-                                        Text(
-                                            text = line.text.ifEmpty { " " },
-                                            color = when {
-                                                !lr.isSynced -> Color.White.copy(alpha = 0.90f)
-                                                isActive -> Color.White
-                                                else -> Color.White.copy(alpha = 0.42f)
-                                            },
-                                            fontSize = (if (isActive) fontCfg.activeSp else fontCfg.normalSp).sp,
-                                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
-                                            lineHeight = fontCfg.lineHeightSp.sp,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                    }
-                                }
+                                SyncedLyricLineRow(
+                                    line = line,
+                                    isSynced = lr.isSynced,
+                                    isActive = isActive,
+                                    isPast = isPast,
+                                    useWordSync = useWordSync,
+                                    posMsProvider = { smoothPosMs },
+                                    activeFontSizeSp = fontCfg.activeSp,
+                                    lineHeightSp = fontCfg.lineHeightSp,
+                                    inactiveScale = inactiveScale,
+                                    glass = glass,
+                                    transparency = transparency,
+                                    isMaterialYou = isMaterialYou,
+                                    m3HighlightColor = coverPalette?.primaryContainer ?: Color.White,
+                                    onSeek = if (lr.isSynced && lineTime != null) {
+                                        {
+                                            lastUserScrollMs = 0L
+                                            onSeekTo(lineTime.toLong())
+                                        }
+                                    } else null
+                                )
                             }
                         }
                     }
@@ -2237,6 +2323,7 @@ fun FullPlayerScreen(
         if (showProviderDialog) {
             LyricsProviderStatusDialog(
                 candidates = providerCandidates,
+                pendingProviderIds = pendingProviderIds,
                 probing = probingProviders,
                 activeOverrideProvider = lyricsOverrideProvider,
                 onDismiss = { showProviderDialog = false },
@@ -3192,28 +3279,213 @@ private fun BoxScope.LiquidGlassOverlaySheet(
     }
 }
 
+private fun buildInitialProviderCandidates(settings: PlayerSettings): List<LyricsProviderCandidate> {
+    val metaById = ALL_LYRICS_PROVIDERS.associateBy { it.id }
+    val orderedIds = (settings.providerOrder + ALL_LYRICS_PROVIDERS.map { it.id }).distinct()
+    val hasBl = settings.betterLyricsApiUrl.isNotBlank() || settings.betterLyricsApiKey.isNotBlank()
+    val hasSm = settings.simpMusicApiUrl.isNotBlank()
+    val hasPx = settings.paxsenixApiKey.isNotBlank()
+
+    return orderedIds.mapNotNull { id ->
+        val meta = metaById[id] ?: return@mapNotNull null
+        val missingCfg = when (id) {
+            "betterlyrics_api" -> !hasBl
+            "simpmusic" -> !hasSm
+            "paxsenix_ext" -> !hasPx
+            else -> false
+        }
+        LyricsProviderCandidate(
+            providerId = id,
+            providerName = meta.displayName,
+            found = false,
+            requiresConfig = missingCfg,
+            errorReason = if (missingCfg) "Requiere configurar API/URL" else null,
+            result = null
+        )
+    }
+}
+
+@Composable
+private fun SyncedLyricLineRow(
+    line: LyricLine,
+    isSynced: Boolean,
+    isActive: Boolean,
+    isPast: Boolean,
+    useWordSync: Boolean,
+    posMsProvider: () -> Long,
+    activeFontSizeSp: Float,
+    lineHeightSp: Float,
+    inactiveScale: Float,
+    glass: Boolean,
+    transparency: Float,
+    isMaterialYou: Boolean,
+    m3HighlightColor: Color,
+    onSeek: (() -> Unit)?
+) {
+    val lineScale by animateFloatAsState(
+        targetValue = if (!isSynced || isActive) 1f else inactiveScale,
+        animationSpec = spring(
+            dampingRatio = 0.84f,
+            stiffness = Spring.StiffnessLow
+        ),
+        label = "lyricLineScale"
+    )
+    val highlightAlpha by animateFloatAsState(
+        targetValue = if (isSynced && isActive) 1f else 0f,
+        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+        label = "lyricHighlightAlpha"
+    )
+    val textAlpha by animateFloatAsState(
+        targetValue = when {
+            !isSynced -> 0.90f
+            isActive -> 1f
+            isPast -> 0.50f
+            else -> 0.35f
+        },
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "lyricTextAlpha"
+    )
+
+    val rowShape = RoundedCornerShape(if (isMaterialYou) 22.dp else 16.dp)
+    val bgColor = when {
+        highlightAlpha <= 0.01f -> Color.Transparent
+        isMaterialYou -> m3HighlightColor.copy(alpha = 0.52f * highlightAlpha)
+        glass -> Color.White.copy(alpha = ((0.16f - 0.06f * transparency).coerceIn(0.08f, 0.16f)) * highlightAlpha)
+        else -> Color.White.copy(alpha = 0.10f * highlightAlpha)
+    }
+    val borderMod = if (glass && highlightAlpha > 0.01f) {
+        Modifier.border(0.85.dp, Color.White.copy(alpha = 0.24f * highlightAlpha), rowShape)
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(rowShape)
+            .background(bgColor, rowShape)
+            .then(borderMod)
+            .then(if (onSeek != null) Modifier.clickable(onClick = onSeek) else Modifier)
+            .padding(horizontal = 13.dp, vertical = 7.dp)
+            .graphicsLayer {
+                scaleX = lineScale
+                scaleY = lineScale
+                transformOrigin = TransformOrigin(0f, 0.5f)
+            }
+    ) {
+        if (isActive && useWordSync && line.words.isNotEmpty()) {
+            KaraokeLineText(
+                line = line,
+                posMsProvider = posMsProvider,
+                fontSizeSp = activeFontSizeSp,
+                lineHeightSp = lineHeightSp,
+                modifier = Modifier.fillMaxWidth()
+            )
+        } else {
+            Text(
+                text = line.text.ifEmpty { " " },
+                color = Color.White.copy(alpha = textAlpha),
+                fontSize = activeFontSizeSp.sp,
+                fontWeight = FontWeight.Bold,
+                lineHeight = lineHeightSp.sp,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
 @Composable
 private fun KaraokeLineText(
     line: LyricLine,
-    posMs: Long,
+    posMsProvider: () -> Long,
     fontSizeSp: Float,
     lineHeightSp: Float,
     modifier: Modifier = Modifier
 ) {
+    val posMs = posMsProvider() + 30L
+    val dimAlpha = 0.36f
     val annotated = buildAnnotatedString {
         line.words.forEachIndexed { idx, word ->
-            val wStart = word.startMs.toLong()
-            val wEnd = word.endMs.toLong()
-            val color = when {
-                posMs >= wEnd -> Color.White
-                posMs >= wStart -> Color.White
-                else -> Color.White.copy(alpha = 0.36f)
+            val rawText = word.text
+            if (rawText.isNotEmpty()) {
+                val wStart = word.startMs.toLong()
+                val effEnd = maxOf(word.endMs.toLong(), wStart + 165L)
+                val dur = (effEnd - wStart).coerceAtLeast(1L)
+
+                when {
+                    posMs <= wStart -> {
+                        withStyle(
+                            SpanStyle(
+                                color = Color.White.copy(alpha = dimAlpha),
+                                fontWeight = FontWeight.Bold
+                            )
+                        ) {
+                            append(rawText)
+                        }
+                    }
+                    posMs >= effEnd + 180L -> {
+                        withStyle(
+                            SpanStyle(
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        ) {
+                            append(rawText)
+                        }
+                    }
+                    posMs >= effEnd -> {
+                        val afterGlow = (1f - ((posMs - effEnd).toFloat() / 180f)).coerceIn(0f, 1f)
+                        withStyle(
+                            SpanStyle(
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                shadow = if (afterGlow > 0.04f) {
+                                    Shadow(
+                                        color = Color.White.copy(alpha = 0.38f * afterGlow),
+                                        offset = Offset.Zero,
+                                        blurRadius = 13f * afterGlow
+                                    )
+                                } else null
+                            )
+                        ) {
+                            append(rawText)
+                        }
+                    }
+                    else -> {
+                        // Progressive smoothstep sweep across characters with soft vocal glow
+                        val prog = ((posMs - wStart).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                        val visibleLen = rawText.trimEnd(' ').length.coerceAtLeast(1)
+                        val feather = (1.6f / visibleLen.toFloat()).coerceIn(0.32f, 0.85f)
+                        val glowPeak = (4f * prog * (1f - prog)).coerceIn(0.25f, 1f)
+                        val activeShadow = Shadow(
+                            color = Color.White.copy(alpha = 0.42f * glowPeak),
+                            offset = Offset.Zero,
+                            blurRadius = 14f
+                        )
+                        rawText.forEachIndexed { cIdx, ch ->
+                            if (ch == ' ') {
+                                append(' ')
+                            } else {
+                                val charPos = (cIdx + 0.5f) / visibleLen.toFloat()
+                                val rawT = ((prog * (1f + feather) - charPos + feather * 0.5f) / feather)
+                                    .coerceIn(0f, 1f)
+                                val smoothT = rawT * rawT * (3f - 2f * rawT)
+                                val charAlpha = dimAlpha + (1f - dimAlpha) * smoothT
+                                withStyle(
+                                    SpanStyle(
+                                        color = Color.White.copy(alpha = charAlpha),
+                                        fontWeight = FontWeight.Bold,
+                                        shadow = if (smoothT > 0.08f) activeShadow else null
+                                    )
+                                ) {
+                                    append(ch)
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            val weight = if (posMs >= wStart) FontWeight.ExtraBold else FontWeight.Bold
-            withStyle(SpanStyle(color = color, fontWeight = weight)) {
-                append(word.text)
-            }
-            if (!word.isPart && !word.text.endsWith(' ') && idx + 1 < line.words.size) {
+            if (!word.isPart && !rawText.endsWith(' ') && idx + 1 < line.words.size) {
                 append(" ")
             }
         }
@@ -3229,6 +3501,7 @@ private fun KaraokeLineText(
 @Composable
 private fun LyricsProviderStatusDialog(
     candidates: List<LyricsProviderCandidate>,
+    pendingProviderIds: Set<String>,
     probing: Boolean,
     activeOverrideProvider: String?,
     onDismiss: () -> Unit,
@@ -3300,83 +3573,60 @@ private fun LyricsProviderStatusDialog(
                     HorizontalDivider(color = YtDivider)
                 }
 
-                if (candidates.isNotEmpty()) {
-                    itemsIndexed(candidates, key = { _, c -> c.providerId }) { _, cand ->
-                        val res = cand.result
-                        val selected = activeOverrideProvider == cand.providerId
-                        val statusColor = when {
-                            res?.isWordSynced == true -> Color(0xFFFFD54F)
-                            res?.isSynced == true -> Color(0xFF69F0AE)
-                            cand.found -> Color(0xFF90CAF9)
-                            cand.requiresConfig -> Color.White.copy(alpha = 0.42f)
-                            else -> Color(0xFFFF8A80).copy(alpha = 0.78f)
-                        }
-                        val statusText = when {
-                            res?.isWordSynced == true -> "✓ Karaoke · ${res.lines.size} líneas"
-                            res?.isSynced == true -> "✓ Sync · ${res.lines.size} líneas"
-                            res != null -> "✓ Texto · ${res.lines.size} líneas"
-                            cand.requiresConfig -> "⚙ Requiere API/URL"
-                            else -> "✕ Sin resultado"
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = cand.found) { onSelectCandidate(cand) }
-                                .padding(horizontal = 18.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = cand.providerName,
-                                    color = when {
-                                        selected -> YtRed
-                                        cand.found -> Color.White
-                                        else -> Color.White.copy(alpha = 0.48f)
-                                    },
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = statusText,
-                                    color = statusColor,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                            if (selected) {
-                                Icon(Icons.Filled.CheckCircle, null, tint = YtRed, modifier = Modifier.size(18.dp))
-                            }
-                        }
+                itemsIndexed(candidates, key = { _, c -> c.providerId }) { _, cand ->
+                    val res = cand.result
+                    val isRowProbing = cand.providerId in pendingProviderIds && !cand.found && !cand.requiresConfig
+                    val selected = activeOverrideProvider == cand.providerId
+                    val statusColor = when {
+                        res?.isWordSynced == true -> Color(0xFFFFD54F)
+                        res?.isSynced == true -> Color(0xFF69F0AE)
+                        cand.found -> Color(0xFF90CAF9)
+                        isRowProbing -> Color.White.copy(alpha = 0.62f)
+                        cand.requiresConfig -> Color.White.copy(alpha = 0.42f)
+                        else -> Color(0xFFFF8A80).copy(alpha = 0.78f)
                     }
-                } else {
-                    itemsIndexed(ALL_LYRICS_PROVIDERS, key = { _, p -> p.id }) { _, meta ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onSelectCandidate(
-                                        LyricsProviderCandidate(
-                                            providerId = meta.id,
-                                            providerName = meta.displayName,
-                                            found = false,
-                                            requiresConfig = meta.requiresConfig,
-                                            errorReason = null,
-                                            result = null
-                                        )
-                                    )
-                                }
-                                .padding(horizontal = 18.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(meta.displayName, color = Color.White, fontSize = 13.5.sp)
-                                Text(
-                                    text = if (probing) "Verificando…" else meta.description,
-                                    color = Color.White.copy(alpha = 0.55f),
-                                    fontSize = 11.sp
-                                )
-                            }
+                    val statusText = when {
+                        res?.isWordSynced == true -> "✓ Karaoke · ${res.lines.size} líneas"
+                        res?.isSynced == true -> "✓ Sync · ${res.lines.size} líneas"
+                        res != null -> "✓ Texto · ${res.lines.size} líneas"
+                        isRowProbing -> "Verificando…"
+                        cand.requiresConfig -> "⚙ Requiere API/URL"
+                        else -> "✕ Sin resultado"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = cand.found || isRowProbing) { onSelectCandidate(cand) }
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = cand.providerName,
+                                color = when {
+                                    selected -> YtRed
+                                    cand.found || isRowProbing -> Color.White
+                                    else -> Color.White.copy(alpha = 0.48f)
+                                },
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = statusText,
+                                color = statusColor,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        if (isRowProbing && !selected) {
+                            CircularProgressIndicator(
+                                color = Color.White.copy(alpha = 0.45f),
+                                strokeWidth = 1.6.dp,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        } else if (selected) {
+                            Icon(Icons.Filled.CheckCircle, null, tint = YtRed, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -3420,12 +3670,27 @@ private fun ManualLyricsSearchDialog(
         val a = artistQuery.trim()
         if (t.isEmpty()) return
         searching = true
+        val initial = buildInitialProviderCandidates(settings)
+        results = initial
+        val toProbe = initial.filterNot { it.requiresConfig }.map { it.providerId }
         scope.launch {
             val fullOpts = settings.toLyricsQueryOptions(overrideProvider = null)
-            val probed = withContext(Dispatchers.IO) {
-                engine.probeAllLyricsProviders("", t, a, track.durationMs, fullOpts)
+            kotlinx.coroutines.coroutineScope {
+                for (pid in toProbe) {
+                    launch(Dispatchers.IO) {
+                        val cand = runCatching {
+                            engine.probeLyricsProvider("", t, a, track.durationMs, pid, fullOpts)
+                        }.getOrNull()
+                        if (cand != null) {
+                            withContext(Dispatchers.Main.immediate) {
+                                results = results.map { existing ->
+                                    if (existing.providerId == pid) cand else existing
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            results = probed
             searching = false
         }
     }

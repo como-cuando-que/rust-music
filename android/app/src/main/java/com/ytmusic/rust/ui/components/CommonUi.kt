@@ -89,15 +89,34 @@ import uniffi.ytmusic_core.ItemKind
 import uniffi.ytmusic_core.LocalPlaylist
 import uniffi.ytmusic_core.Track
 
+private val NON_ARTIST_SUBTITLE_LABELS = setOf(
+    "canción", "cancion", "song",
+    "vídeo", "video", "videoclip", "music video",
+    "sencillo", "single", "ep",
+    "álbum", "album",
+    "artista", "artist", "perfil", "profile",
+    "lista", "playlist", "episodio", "episode", "podcast"
+)
+
+private fun looksLikeMetaOrCount(seg: String): Boolean {
+    val l = seg.trim().lowercase()
+    if (l.isEmpty() || l in NON_ARTIST_SUBTITLE_LABELS) return true
+    if (l.length == 4 && l.all { it.isDigit() }) return true
+    if (l.contains(':') && l.all { it.isDigit() || it == ':' }) return true
+    if (l.contains("reproduccion") || l.contains("vista") || l.contains("view") || l.contains("play") || l.contains("suscriptor") || l.contains("subscriber")) {
+        return true
+    }
+    return false
+}
+
 fun BrowseCard.toTrack(): Track? {
     val vid = videoId ?: return null
-    val artistName = subtitle
-        .split("•")
-        .map { it.trim() }
-        .firstOrNull { seg ->
-            val l = seg.lowercase()
-            seg.isNotEmpty() && l != "canción" && l != "song" && l != "vídeo" && l != "video" && !seg.contains(":")
-        } ?: subtitle
+    val segments = subtitle.split("•").map { it.trim() }.filter { it.isNotEmpty() }
+    val artistName = segments.firstOrNull { !looksLikeMetaOrCount(it) }
+        ?: segments.firstOrNull().orEmpty()
+    val resolvedDurationText = durationText ?: segments.firstOrNull { seg ->
+        seg.contains(':') && seg.length <= 9 && seg.all { it.isDigit() || it == ':' }
+    }
     return Track(
         videoId = vid,
         title = title,
@@ -105,8 +124,8 @@ fun BrowseCard.toTrack(): Track? {
         artistDisplay = artistName,
         albumTitle = null,
         albumBrowseId = null,
-        durationText = durationText,
-        durationMs = durationText?.let { parseDurationMs(it) },
+        durationText = resolvedDurationText,
+        durationMs = resolvedDurationText?.let { parseDurationMs(it) },
         thumbnailUrl = thumbnailUrl,
         isExplicit = false
     )

@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 const APP_UA: &str = "YTMusicRust/0.2.0 (Android; BetterLyrics-compatible)";
-const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(6);
+const PROBE_PROVIDER_TIMEOUT: Duration = Duration::from_millis(4500);
 
 pub const DEFAULT_PROVIDER_ORDER: &[&str] = &[
     "paxsenix_apple",
@@ -37,6 +38,7 @@ pub fn default_lyrics_options() -> LyricsQueryOptions {
 
 pub struct LyricsCache {
     entries: RwLock<HashMap<(String, String), LyricsResult>>,
+    provider_probes: RwLock<HashMap<(String, String), Option<LyricsResult>>>,
     manual_overrides: RwLock<HashMap<String, LyricsResult>>,
 }
 
@@ -44,7 +46,21 @@ impl LyricsCache {
     pub fn new() -> Self {
         Self {
             entries: RwLock::new(HashMap::new()),
+            provider_probes: RwLock::new(HashMap::new()),
             manual_overrides: RwLock::new(HashMap::new()),
+        }
+    }
+
+    pub fn probe_key(video_id: &str, title: &str, artist: &str) -> String {
+        let vid = video_id.trim();
+        if !vid.is_empty() {
+            format!("v:{vid}")
+        } else {
+            format!(
+                "q:{}|{}",
+                title.trim().to_lowercase(),
+                artist.trim().to_lowercase()
+            )
         }
     }
 
@@ -59,6 +75,28 @@ impl LyricsCache {
         self.entries
             .write()
             .insert((video_id.to_string(), signature.to_string()), result);
+    }
+
+    pub fn get_provider_probe(
+        &self,
+        probe_key: &str,
+        provider_id: &str,
+    ) -> Option<Option<LyricsResult>> {
+        self.provider_probes
+            .read()
+            .get(&(probe_key.to_string(), provider_id.to_string()))
+            .cloned()
+    }
+
+    pub fn put_provider_probe(
+        &self,
+        probe_key: &str,
+        provider_id: &str,
+        result: Option<LyricsResult>,
+    ) {
+        self.provider_probes
+            .write()
+            .insert((probe_key.to_string(), provider_id.to_string()), result);
     }
 
     pub fn get_manual(&self, video_id: &str) -> Option<LyricsResult> {
@@ -77,6 +115,7 @@ impl LyricsCache {
 
     pub fn clear(&self) {
         self.entries.write().clear();
+        self.provider_probes.write().clear();
         self.manual_overrides.write().clear();
     }
 }
@@ -929,56 +968,64 @@ async fn try_lrcred(
             continue;
         };
 
-        // Try TTML first (word/syllable synced)
+        // Try TTML and LRC in parallel to halve latency
         let ttml_url = format!("https://lrc.red/s/{isrc}.ttml");
-        if let Ok(ttml_resp) = client
-            .http()
-            .get(&ttml_url)
-            .timeout(HTTP_TIMEOUT)
-            .header("User-Agent", APP_UA)
-            .send()
-            .await
-        {
-            if ttml_resp.status().is_success() {
-                if let Ok(xml) = ttml_resp.text().await {
-                    let lines = parse_ttml(&xml);
-                    if !lines.is_empty() {
-                        let synced = lines.iter().any(|l| l.time_ms.is_some());
-                        let word_synced = has_word_sync(&lines);
-                        return Some(LyricsResult {
-                            lines,
-                            is_synced: synced,
-                            is_word_synced: word_synced,
-                            source: "LRC.red • BetterLyrics".to_string(),
-                        });
-                    }
+        let lrc_url = format!("https://lrc.red/s/{isrc}.lrc");
+        let (ttml_opt, lrc_opt) = tokio::join!(
+            async {
+                let resp = client
+                    .http()
+                    .get(&ttml_url)
+                    .timeout(HTTP_TIMEOUT)
+                    .header("User-Agent", APP_UA)
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
                 }
+                resp.text().await.ok()
+            },
+            async {
+                let resp = client
+                    .http()
+                    .get(&lrc_url)
+                    .timeout(HTTP_TIMEOUT)
+                    .header("User-Agent", APP_UA)
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                resp.text().await.ok()
+            }
+        );
+
+        if let Some(xml) = ttml_opt {
+            let lines = parse_ttml(&xml);
+            if !lines.is_empty() {
+                let synced = lines.iter().any(|l| l.time_ms.is_some());
+                let word_synced = has_word_sync(&lines);
+                return Some(LyricsResult {
+                    lines,
+                    is_synced: synced,
+                    is_word_synced: word_synced,
+                    source: "LRC.red • BetterLyrics".to_string(),
+                });
             }
         }
 
-        // Fallback to .lrc
-        let lrc_url = format!("https://lrc.red/s/{isrc}.lrc");
-        if let Ok(lrc_resp) = client
-            .http()
-            .get(&lrc_url)
-            .timeout(HTTP_TIMEOUT)
-            .header("User-Agent", APP_UA)
-            .send()
-            .await
-        {
-            if lrc_resp.status().is_success() {
-                if let Ok(lrc_text) = lrc_resp.text().await {
-                    let lines = parse_lrc(&lrc_text);
-                    if !lines.is_empty() {
-                        let word_synced = has_word_sync(&lines);
-                        return Some(LyricsResult {
-                            lines,
-                            is_synced: true,
-                            is_word_synced: word_synced,
-                            source: "LRC.red".to_string(),
-                        });
-                    }
-                }
+        if let Some(lrc_text) = lrc_opt {
+            let lines = parse_lrc(&lrc_text);
+            if !lines.is_empty() {
+                let word_synced = has_word_sync(&lines);
+                return Some(LyricsResult {
+                    lines,
+                    is_synced: true,
+                    is_word_synced: word_synced,
+                    source: "LRC.red".to_string(),
+                });
             }
         }
     }
@@ -1698,29 +1745,51 @@ pub async fn fetch_lyrics_with_options(
         return Ok(cached);
     }
 
+    let probe_key = LyricsCache::probe_key(video_id, title, artist);
     let mut plain_fallback: Option<LyricsResult> = None;
 
     for provider in &effective_opts.enabled_providers {
-        let candidate: Option<LyricsResult> = match provider.as_str() {
-            "paxsenix_apple" => try_paxsenix_apple(client, title, artist, duration_ms).await,
-            "lrcred" => try_lrcred(client, title, artist, duration_ms).await,
-            "betterlyrics_api" => {
-                try_betterlyrics_api(client, title, artist, duration_ms, &effective_opts).await
-            }
-            "lrclib" => {
-                let (synced, plain) = try_lrclib(client, title, artist, duration_ms).await;
-                if plain_fallback.is_none() {
-                    plain_fallback = plain;
+        let candidate: Option<LyricsResult> =
+            if let Some(cached_probe) = cache.get_provider_probe(&probe_key, provider) {
+                cached_probe
+            } else {
+                let fetched = match provider.as_str() {
+                    "paxsenix_apple" => try_paxsenix_apple(client, title, artist, duration_ms).await,
+                    "lrcred" => try_lrcred(client, title, artist, duration_ms).await,
+                    "betterlyrics_api" => {
+                        try_betterlyrics_api(client, title, artist, duration_ms, &effective_opts)
+                            .await
+                    }
+                    "lrclib" => {
+                        let (synced, plain) = try_lrclib(client, title, artist, duration_ms).await;
+                        synced.or(plain)
+                    }
+                    "kugou" => try_kugou(client, title, artist, duration_ms).await,
+                    "netease" => try_netease(client, title, artist, duration_ms).await,
+                    "simpmusic" => {
+                        try_simpmusic(client, video_id, title, artist, &effective_opts).await
+                    }
+                    "paxsenix_ext" => {
+                        try_paxsenix_ext(client, title, artist, &effective_opts).await
+                    }
+                    "ytmusic" => try_ytm_lyrics(client, video_id).await,
+                    _ => None,
+                };
+                cache.put_provider_probe(&probe_key, provider, fetched.clone());
+                if let Some(ref found_res) = fetched {
+                    if !video_id.is_empty() {
+                        let single_opts = LyricsQueryOptions {
+                            enabled_providers: vec![provider.clone()],
+                            paxsenix_api_key: effective_opts.paxsenix_api_key.clone(),
+                            betterlyrics_api_url: effective_opts.betterlyrics_api_url.clone(),
+                            betterlyrics_api_key: effective_opts.betterlyrics_api_key.clone(),
+                            simpmusic_api_url: effective_opts.simpmusic_api_url.clone(),
+                        };
+                        cache.put(video_id, &options_signature(&single_opts), found_res.clone());
+                    }
                 }
-                synced
-            }
-            "kugou" => try_kugou(client, title, artist, duration_ms).await,
-            "netease" => try_netease(client, title, artist, duration_ms).await,
-            "simpmusic" => try_simpmusic(client, video_id, title, artist, &effective_opts).await,
-            "paxsenix_ext" => try_paxsenix_ext(client, title, artist, &effective_opts).await,
-            "ytmusic" => try_ytm_lyrics(client, video_id).await,
-            _ => None,
-        };
+                fetched
+            };
 
         if let Some(res) = candidate {
             if res.is_synced {
@@ -1740,6 +1809,127 @@ pub async fn fetch_lyrics_with_options(
     Err(YtMusicError::NotFound("Letra no disponible".to_string()))
 }
 
+fn provider_requires_missing_config(provider_id: &str, opts: &LyricsQueryOptions) -> bool {
+    match provider_id {
+        "betterlyrics_api" => {
+            let has_url = opts
+                .betterlyrics_api_url
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            let has_key = opts
+                .betterlyrics_api_key
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            !has_url && !has_key
+        }
+        "simpmusic" => !opts
+            .simpmusic_api_url
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false),
+        "paxsenix_ext" => !opts
+            .paxsenix_api_key
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+pub async fn probe_single_lyrics_provider(
+    client: &InnerTubeClient,
+    cache: &LyricsCache,
+    video_id: &str,
+    title: &str,
+    artist: &str,
+    duration_ms: Option<u64>,
+    provider_id: &str,
+    opts: &LyricsQueryOptions,
+) -> LyricsProviderCandidate {
+    let requires_config = provider_requires_missing_config(provider_id, opts);
+    if requires_config {
+        return LyricsProviderCandidate {
+            provider_id: provider_id.to_string(),
+            provider_name: provider_display_name(provider_id).to_string(),
+            found: false,
+            requires_config: true,
+            error_reason: Some("Requiere configurar API/URL".to_string()),
+            result: None,
+        };
+    }
+
+    if provider_id == "ytmusic" && video_id.trim().is_empty() {
+        return LyricsProviderCandidate {
+            provider_id: provider_id.to_string(),
+            provider_name: provider_display_name(provider_id).to_string(),
+            found: false,
+            requires_config: false,
+            error_reason: Some("Sin resultado".to_string()),
+            result: None,
+        };
+    }
+
+    let probe_key = LyricsCache::probe_key(video_id, title, artist);
+    let res = if let Some(cached) = cache.get_provider_probe(&probe_key, provider_id) {
+        cached
+    } else {
+        let fut = async {
+            match provider_id {
+                "paxsenix_apple" => try_paxsenix_apple(client, title, artist, duration_ms).await,
+                "lrcred" => try_lrcred(client, title, artist, duration_ms).await,
+                "lrclib" => {
+                    let (s, p) = try_lrclib(client, title, artist, duration_ms).await;
+                    s.or(p)
+                }
+                "kugou" => try_kugou(client, title, artist, duration_ms).await,
+                "netease" => try_netease(client, title, artist, duration_ms).await,
+                "ytmusic" => try_ytm_lyrics(client, video_id).await,
+                "betterlyrics_api" => {
+                    try_betterlyrics_api(client, title, artist, duration_ms, opts).await
+                }
+                "simpmusic" => try_simpmusic(client, video_id, title, artist, opts).await,
+                "paxsenix_ext" => try_paxsenix_ext(client, title, artist, opts).await,
+                _ => None,
+            }
+        };
+        match tokio::time::timeout(PROBE_PROVIDER_TIMEOUT, fut).await {
+            Ok(fetched) => {
+                cache.put_provider_probe(&probe_key, provider_id, fetched.clone());
+                if let Some(ref found_res) = fetched {
+                    if !video_id.is_empty() {
+                        let single_opts = LyricsQueryOptions {
+                            enabled_providers: vec![provider_id.to_string()],
+                            paxsenix_api_key: opts.paxsenix_api_key.clone(),
+                            betterlyrics_api_url: opts.betterlyrics_api_url.clone(),
+                            betterlyrics_api_key: opts.betterlyrics_api_key.clone(),
+                            simpmusic_api_url: opts.simpmusic_api_url.clone(),
+                        };
+                        cache.put(video_id, &options_signature(&single_opts), found_res.clone());
+                    }
+                }
+                fetched
+            }
+            Err(_) => None,
+        }
+    };
+
+    let found = res.is_some();
+    LyricsProviderCandidate {
+        provider_id: provider_id.to_string(),
+        provider_name: provider_display_name(provider_id).to_string(),
+        found,
+        requires_config: false,
+        error_reason: if found {
+            None
+        } else {
+            Some("Sin resultado".to_string())
+        },
+        result: res,
+    }
+}
+
 pub async fn probe_all_lyrics_providers(
     client: &InnerTubeClient,
     cache: &LyricsCache,
@@ -1749,76 +1939,36 @@ pub async fn probe_all_lyrics_providers(
     duration_ms: Option<u64>,
     opts: &LyricsQueryOptions,
 ) -> Vec<LyricsProviderCandidate> {
-    let has_bl = opts
-        .betterlyrics_api_url
-        .as_deref()
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false)
-        || opts
-            .betterlyrics_api_key
-            .as_deref()
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
-    let has_sm = opts
-        .simpmusic_api_url
-        .as_deref()
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-    let has_px = opts
-        .paxsenix_api_key
-        .as_deref()
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-
-    let (r_pxa, r_lrcr, r_lrclib, r_kugou, r_netease, r_ytm, r_bl, r_sm, r_pxe) = tokio::join!(
-        try_paxsenix_apple(client, title, artist, duration_ms),
-        try_lrcred(client, title, artist, duration_ms),
-        async {
-            let (s, p) = try_lrclib(client, title, artist, duration_ms).await;
-            s.or(p)
-        },
-        try_kugou(client, title, artist, duration_ms),
-        try_netease(client, title, artist, duration_ms),
-        async {
-            if !video_id.is_empty() {
-                try_ytm_lyrics(client, video_id).await
-            } else {
-                None
-            }
-        },
-        async {
-            if has_bl {
-                try_betterlyrics_api(client, title, artist, duration_ms, opts).await
-            } else {
-                None
-            }
-        },
-        async {
-            if has_sm {
-                try_simpmusic(client, video_id, title, artist, opts).await
-            } else {
-                None
-            }
-        },
-        async {
-            if has_px {
-                try_paxsenix_ext(client, title, artist, opts).await
-            } else {
-                None
-            }
-        }
+    let (c_pxa, c_lrcr, c_lrclib, c_kugou, c_netease, c_ytm, c_bl, c_sm, c_pxe) = tokio::join!(
+        probe_single_lyrics_provider(client, cache, video_id, title, artist, duration_ms, "paxsenix_apple", opts),
+        probe_single_lyrics_provider(client, cache, video_id, title, artist, duration_ms, "lrcred", opts),
+        probe_single_lyrics_provider(client, cache, video_id, title, artist, duration_ms, "lrclib", opts),
+        probe_single_lyrics_provider(client, cache, video_id, title, artist, duration_ms, "kugou", opts),
+        probe_single_lyrics_provider(client, cache, video_id, title, artist, duration_ms, "netease", opts),
+        probe_single_lyrics_provider(client, cache, video_id, title, artist, duration_ms, "ytmusic", opts),
+        probe_single_lyrics_provider(client, cache, video_id, title, artist, duration_ms, "betterlyrics_api", opts),
+        probe_single_lyrics_provider(client, cache, video_id, title, artist, duration_ms, "simpmusic", opts),
+        probe_single_lyrics_provider(client, cache, video_id, title, artist, duration_ms, "paxsenix_ext", opts),
     );
 
-    let mut by_id: HashMap<&str, (bool, Option<LyricsResult>)> = HashMap::new();
-    by_id.insert("paxsenix_apple", (false, r_pxa));
-    by_id.insert("lrcred", (false, r_lrcr));
-    by_id.insert("lrclib", (false, r_lrclib));
-    by_id.insert("kugou", (false, r_kugou));
-    by_id.insert("netease", (false, r_netease));
-    by_id.insert("ytmusic", (false, r_ytm));
-    by_id.insert("betterlyrics_api", (!has_bl, r_bl));
-    by_id.insert("simpmusic", (!has_sm, r_sm));
-    by_id.insert("paxsenix_ext", (!has_px, r_pxe));
+    let mut by_id: HashMap<&str, LyricsProviderCandidate> = HashMap::new();
+    for cand in [c_pxa, c_lrcr, c_lrclib, c_kugou, c_netease, c_ytm, c_bl, c_sm, c_pxe] {
+        by_id.insert(
+            match cand.provider_id.as_str() {
+                "paxsenix_apple" => "paxsenix_apple",
+                "lrcred" => "lrcred",
+                "lrclib" => "lrclib",
+                "kugou" => "kugou",
+                "netease" => "netease",
+                "ytmusic" => "ytmusic",
+                "betterlyrics_api" => "betterlyrics_api",
+                "simpmusic" => "simpmusic",
+                "paxsenix_ext" => "paxsenix_ext",
+                _ => continue,
+            },
+            cand,
+        );
+    }
 
     let mut ordered_ids: Vec<String> = Vec::new();
     for id in &opts.enabled_providers {
@@ -1834,38 +1984,9 @@ pub async fn probe_all_lyrics_providers(
 
     let mut out = Vec::with_capacity(ordered_ids.len());
     for id in ordered_ids {
-        let Some((requires_config, res)) = by_id.remove(id.as_str()) else {
-            continue;
-        };
-        if let Some(ref found_res) = res {
-            if !video_id.is_empty() {
-                let single_opts = LyricsQueryOptions {
-                    enabled_providers: vec![id.clone()],
-                    paxsenix_api_key: opts.paxsenix_api_key.clone(),
-                    betterlyrics_api_url: opts.betterlyrics_api_url.clone(),
-                    betterlyrics_api_key: opts.betterlyrics_api_key.clone(),
-                    simpmusic_api_url: opts.simpmusic_api_url.clone(),
-                };
-                let single_sig = options_signature(&single_opts);
-                cache.put(video_id, &single_sig, found_res.clone());
-            }
+        if let Some(cand) = by_id.remove(id.as_str()) {
+            out.push(cand);
         }
-        let found = res.is_some();
-        let error_reason = if requires_config {
-            Some("Requiere configurar API/URL".to_string())
-        } else if !found {
-            Some("Sin resultado".to_string())
-        } else {
-            None
-        };
-        out.push(LyricsProviderCandidate {
-            provider_name: provider_display_name(&id).to_string(),
-            provider_id: id,
-            found,
-            requires_config,
-            error_reason,
-            result: res,
-        });
     }
     out
 }

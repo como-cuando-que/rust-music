@@ -7,6 +7,20 @@ Todos los cambios notables de **Rust Music** se documentan en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/),
 y este proyecto sigue [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [0.3.0] - 2027-01-01
+
+### Añadido
+- **Tarjeta destacada en Búsqueda:** nueva tarjeta `Resultado principal` adaptable al estilo visual activo (*Original*, *Material You* o *Liquid Glass*) con reproducción rápida, botón **«Ver todo»** por categoría y paginación continua directa en *Todo*.
+- **Selector de proveedores de letras instantáneo y progresivo:** nuevo método `probe_lyrics_provider` con caché en memoria por proveedor en `LyricsCache` y timeout acotado (`4.5 s`), abriendo el diálogo al instante y actualizando cada fuente de forma independiente apenas responde.
+
+### Cambiado
+- **Fluidez de letras a 60/120 Hz y enfoque por línea/sílaba:** reloj de interpolación por fotograma (`withFrameNanos`) sincronizado con el reproductor y detección inmediata de *seek*, barrido progresivo carácter por carácter (*smoothstep*) con resplandor vocal suave y peso constante (`FontWeight.Bold`) sin desplazamientos horizontales, escala GPU (`graphicsLayer`) sin reflujo de líneas y auto-scroll centrado (`animateScrollBy`) que respeta durante `2.2 s` el desplazamiento manual.
+- **Búsqueda y relevancia mejoradas:** consulta paralela `All + Songs` en la pestaña *Todo* para enriquecer *Canciones* con pistas oficiales, ranking insensible a tildes y puntuación que prioriza coincidencias exactas y penaliza ruido no solicitado (*karaoke*, *8D*, *sped up*, *tributo*, *ringtone*), filtrado de podcasts/episodios/perfiles, extracción limpia de artista y duración en `BrowseCard.toTrack()` y descarga paralela `.ttml` + `.lrc` en LRC.red.
+- **Carga instantánea de Biblioteca:** pre-calentamiento de `AppScreenCache` al iniciar la app desde SQLite local (`< 5 ms`) + sincronización paralela (`async`) de *Me gusta*, *Playlists* e *Historial* de Google, carga en 2 fases sin esperas en vacío y actualización optimista al marcar *Me gusta*.
+
+### Corregido
+- **Salto vertical en sugerencias al escribir:** altura fija en el contenedor de `OutlinedTextField` y su botón de limpiar (`40.dp`, sin cambios de padding vertical ni `animateContentSize`), transición limpia por *fade*, filas de autocompletado ancladas por posición (`sug_slot_$idx`) con resaltado del texto coincidente y corrección del parámetro de filtro InnerTube para *Playlists*.
+
 ## [0.2.1] - 2026-12-31
 
 ### Corregido
@@ -57,6 +71,7 @@ y este proyecto sigue [Versionado Semántico (SemVer)](https://semver.org/lang/e
 - **Inicio de sesión con Google** mediante WebView y firma `SAPISIDHASH`.
 - **Apartado «Acerca de» y actualizador integrado** desde GitHub Releases.
 
+[0.3.0]: https://github.com/como-cuando-que/rust-music/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/como-cuando-que/rust-music/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/como-cuando-que/rust-music/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/como-cuando-que/rust-music/compare/v0.1.0...v0.1.1

@@ -5,11 +5,13 @@ pub mod storage;
 
 use crate::innertube::auth::AuthSession;
 use crate::innertube::lyrics::{
-    fetch_lyrics, fetch_lyrics_with_options, probe_all_lyrics_providers, LyricsCache,
+    fetch_lyrics, fetch_lyrics_with_options, probe_all_lyrics_providers,
+    probe_single_lyrics_provider, LyricsCache,
 };
 use crate::innertube::parser::{
-    parse_account_info, parse_album, parse_artist, parse_home_or_explore, parse_next_radio,
-    parse_playlist, parse_remote_history, parse_remote_playlists, parse_search, parse_suggestions,
+    merge_and_organize_all_search, parse_account_info, parse_album, parse_artist,
+    parse_home_or_explore, parse_next_radio, parse_playlist, parse_remote_history,
+    parse_remote_playlists, parse_search, parse_suggestions,
 };
 use crate::innertube::stream::{
     fetch_stream_chunk as resolve_chunk, resolve_audio_stream, resolve_audio_stream_fallback,
@@ -311,6 +313,27 @@ impl YtMusicEngine {
         self.lyrics_cache.clear();
     }
 
+    pub fn probe_lyrics_provider(
+        &self,
+        video_id: String,
+        title: String,
+        artist: String,
+        duration_ms: Option<u64>,
+        provider_id: String,
+        options: LyricsQueryOptions,
+    ) -> LyricsProviderCandidate {
+        self.rt.block_on(probe_single_lyrics_provider(
+            &self.client,
+            &self.lyrics_cache,
+            &video_id,
+            &title,
+            &artist,
+            duration_ms,
+            &provider_id,
+            &options,
+        ))
+    }
+
     pub fn probe_all_lyrics_providers(
         &self,
         video_id: String,
@@ -370,8 +393,22 @@ impl YtMusicEngine {
         }
         let _ = self.storage.save_search_query(&trimmed);
         self.rt.block_on(async {
-            let json = self.client.search(&trimmed, filter, None).await?;
-            Ok(parse_search(&json, &trimmed))
+            if filter == SearchFilter::All {
+                let (all_res, songs_res) = tokio::join!(
+                    self.client.search(&trimmed, SearchFilter::All, None),
+                    self.client.search(&trimmed, SearchFilter::Songs, None)
+                );
+                let parsed_all = parse_search(&all_res?, &trimmed);
+                let parsed_songs = songs_res.ok().map(|j| parse_search(&j, &trimmed));
+                Ok(merge_and_organize_all_search(
+                    parsed_all,
+                    parsed_songs,
+                    &trimmed,
+                ))
+            } else {
+                let json = self.client.search(&trimmed, filter, None).await?;
+                Ok(parse_search(&json, &trimmed))
+            }
         })
     }
 
